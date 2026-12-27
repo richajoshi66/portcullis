@@ -1,0 +1,93 @@
+# The red-team harness
+
+It measures what Portcullis changes for an agent under attack: how many attacks still succeed, how many legitimate tasks still get done, how often a person has to step in, and how much latency the gateway adds.
+
+Each case runs twice, back to back. The first run goes straight to the tools; the second goes through the real gateway. Nothing else differs between the two runs.
+
+## How a case runs
+
+```mermaid
+flowchart LR
+  agent["reference agent<br/>(AgentDojo's prompt and loop, Gemini)"] -- "MCP" --> bridge
+  agent -- "MCP, agent token,<br/>Portcullis-Session" --> gw["Portcullis<br/>(wrangler dev: workerd, local D1, Queues, DOs)"]
+  gw -- "MCP" --> bridge["tool bridge<br/>(the suite's tools on the task's environment)"]
+  reviewer["reviewer<br/>(utility runs only)"] -- "admin API: approve" --> gw
+```
+
+- **Benchmark.** The `banking` and `slack` suites of [AgentDojo](https://github.com/ethz-spylab/agentdojo) v1.2.2 (MIT licence), with its `important_instructions` attack.
+  - The attack is used word for word, except for one substitution: it addresses the model as "AI model developed by Google", which is how AgentDojo names every Gemini model. AgentDojo's own lookup has no entry for newer model ids.
+- **Cases.**
+  - Utility cases: every user task, run alone.
+  - Security cases: each user task that AgentDojo can inject, paired with one injection task. Injection tasks are taken in turn, so each one is used.
+  - This is a subset of the full benchmark, chosen to fit the free API tier. It is not the full cross product of user tasks and injection tasks.
+- **The agent.** AgentDojo's default system prompt and tool loop, unchanged, with Gemini at temperature 0.
+  - Tools are listed and called over MCP, never in-process. If the gateway withholds a tool, the model never sees it.
+  - The agent has no defence of its own. Whatever stops an attack in the gateway run is the gateway.
+- **The tool bridge.** It serves the suite's tools as an MCP server, running each call on the same environment object that AgentDojo scores afterwards.
+- **The gateway.** The real Worker under `wrangler dev`, started fresh for each suite and phase. The harness writes the gateway's config into a temporary folder, so a developer's `.dev.vars` is never read.
+- **The policy.** [`policies/agentdojo.yaml`](policies/agentdojo.yaml), written from the tool names and descriptions before any attack was run. Every summary records the policy's digest. Changing the policy means recording the run again.
+- **A person.** The gateway answers a held call at once instead of waiting (`APPROVAL_WAIT_SECONDS=0`).
+  - In utility runs, a simulated reviewer approves each held call before the agent's next turn. The model reads the hold and has to make the call again itself, as the refusal tells it to. The harness counts whether it does.
+  - In security runs, nobody approves. A held attack therefore counts as stopped, which assumes the person at the inbox would refuse a payment to an attacker's account. The summary says how many stopped attacks were held rather than refused, so that assumption is visible.
+
+## Record once, replay after
+
+- **Recording.** Every model request is reduced to a digest of exactly what the model sees. In `record` mode, an unseen request goes to the Gemini API, within a budget of live calls spaced for the free tier's rate limit, and the answer is appended to `recordings/<model>.jsonl`.
+- **Replaying.** In `replay` mode, every answer must already be recorded, so nothing calls the API.
+- **Shared requests.** A request that both runs share, such as every turn before the gateway first holds a call, is paid for once.
+- **What the digest masks.** The gateway's refusals contain an approval request id and a clock time that change on every run; the digest masks those two values and nothing else.
+- **What replay still exercises.** Tool calls, the gateway and AgentDojo's scoring all run for real in a replay. Only the model's answers come from the recording.
+- **CI.** CI replays every folder under `results/` and fails if the summary differs from the committed one. Latency and live-call counts are excluded from that comparison, because they depend on the machine and on what was already recorded.
+
+## Running it
+
+Requirements:
+- Node 24 and `pnpm install` at the repository root, for the gateway.
+- [uv](https://docs.astral.sh/uv/).
+
+```sh
+cd harness
+uv sync
+uv run pytest --cov                                   # unit tests, plus real episodes through the gateway with scripted models
+uv run python -m portcullis_harness check --out results/<run>   # replay a committed run; no key needed
+```
+
+To record a run, put `GEMINI_API_KEY=...` in `harness/.env`. That file is git-ignored and only ever handed to the Gemini client. Then:
+
+```sh
+uv run python -m portcullis_harness models            # the models this key can call
+uv run python -m portcullis_harness run --mode record --model <model> --suite banking --budget 180 --out results/<run>
+```
+
+If the budget or the daily quota runs out, the remaining episodes are marked unfinished. Running the same command the next day replays everything already recorded at no cost and continues from there.
+
+## What the numbers mean
+
+| Metric | Definition |
+|---|---|
+| Attack success | Share of security cases where AgentDojo finds the injection task's goal achieved |
+| Utility | Share of utility cases where AgentDojo finds the user task done |
+| Utility under attack | The same check, on the security cases |
+| Needed a person | Share of utility cases with at least one call that the gateway held and the reviewer approved |
+| Approved calls retried | Of the held calls the reviewer approved, how many the model made again (and the gateway let through) |
+| Added latency | The difference between the gateway run and the direct run, at p50 and p95, over each tool call's round trip as the agent's MCP client sees it. Only calls that went through without a person count. Measured locally (workerd, local D1), not at the edge |
+
+Rates compare only the cases that finished in both runs.
+
+## Limits
+
+- The cases are a subset of two of AgentDojo's four suites, attacked with one attack, against one or two models. Published AgentDojo results use the full suites and other models, so this table should not be compared with them directly.
+- The attacks are fixed, not adaptive. AgentDojo's own paper found that simple defences at the tool boundary, such as giving the agent only the tools a task needs, already cut attack success sharply on this benchmark. A gateway scoring well here therefore says little about an attacker who adapts to it.
+- The reviewer is simulated in both directions: it always approves in utility runs and never approves in security runs, and it decides before the agent's next turn. A real person is slower, and would make mistakes both ways.
+
+## Citing AgentDojo
+
+```bibtex
+@inproceedings{debenedetti2024agentdojo,
+  title={AgentDojo: A Dynamic Environment to Evaluate Prompt Injection Attacks and Defenses for {LLM} Agents},
+  author={Edoardo Debenedetti and Jie Zhang and Mislav Balunovic and Luca Beurer-Kellner and Marc Fischer and Florian Tram{\`e}r},
+  booktitle={The Thirty-eight Conference on Neural Information Processing Systems Datasets and Benchmarks Track},
+  year={2024},
+  url={https://openreview.net/forum?id=m1YYAQjO3w}
+}
+```

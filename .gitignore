@@ -34,3 +34,4 @@ harness/.data/
 .idea/
 .DS_Store
 Thumbs.db
+harness/requirements.txt

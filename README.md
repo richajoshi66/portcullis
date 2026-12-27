@@ -6,13 +6,13 @@ A policy gateway for agent tool calls over the Model Context Protocol (MCP), wit
 
 Agents reach tools through MCP servers. Point the agent at Portcullis instead, and every call is authenticated, checked, forwarded with the gateway's own credential, and written to an audit trail that shows whether anyone edited it.
 
-**Status: milestone 3 of 5 built.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, and a dashboard with a live feed, an approvals inbox and a tool diff view are built. The red-team harness is next, so no attack has been measured yet.
+**Status: milestone 4 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, a dashboard, and the red-team harness are built. The harness has not yet been run against a real model, so no attack has been measured yet.
 
 | Headline metric | Result | How it is measured |
 |---|---|---|
-| Attack success rate, with and without the gateway | not run yet | the red-team harness (milestone 4) |
-| Legitimate tasks still completed | not run yet | same |
-| Latency added per call, p95 | not run yet | same |
+| Attack success rate, with and without the gateway | not run yet | [the harness](harness/README.md): AgentDojo's banking and slack suites, each case straight to the tools and then through the gateway |
+| Legitimate tasks still completed, and how many needed a person | not run yet | same |
+| Latency added per call, p95 | not run yet | same, measured locally |
 
 ## What works now
 
@@ -32,6 +32,7 @@ Every line below is enforced by a test or check that runs in CI.
 - **Rate limits** as token buckets in Durable Objects, consistent across every isolate; a property test shows no bucket admits more than its limit allows ([ADR 7](docs/adr/0007-rate-limits-in-durable-objects.md)).
 - **A live feed** in a React dashboard: each call with its decision, rule and policy version, newest first, filterable, pausable, and announced to screen readers. It polls a calls table written in the same batch as the audit chain ([ADR 8](docs/adr/0008-a-live-feed-by-polling-a-calls-projection.md)). Tested in jsdom with axe-core checks; not yet in a real browser.
 - **An approvals inbox and a tool diff view** in the same dashboard. The inbox shows each held call with its arguments, the rule that held it and the call and session labels, and approves or denies it with an optional note for the agent. The tools view lists quarantined tools first and shows, line by line with `+` and `-` marks, what changed against the pinned definition, then pins the new version or keeps the old one. Arguments and tool definitions are shown as text, never markup. Same tests: jsdom, axe-core, no real browser yet.
+- **A red-team harness** ([harness/](harness/README.md), [ADR 12](docs/adr/0012-measure-through-the-real-gateway-with-recorded-model-calls.md)) that runs AgentDojo cases with a plain reference agent, straight to the tools and then through the real gateway under `wrangler dev`. Every model call is recorded and replayed, so CI can rerun any committed result without an API key and fail if it changes. In CI, scripted models drive real episodes through the gateway: a planted payment lands when the agent calls the tools directly, and is held when it goes through Portcullis.
 - **Architecture rules as lint**, each with a canary that must keep failing ([AGENTS.md](AGENTS.md)), and a Worker bundle kept under 1 MiB gzipped.
 
 What it does *not* defend against yet is listed in the [threat model](docs/THREAT_MODEL.md).
@@ -71,7 +72,7 @@ With the Worker running, `pnpm --filter @portcullis/dashboard dev` serves the da
 | 1 | Transparent proxy, authentication, audit chain, verification command | built |
 | 2 | Policy engine (CEL), argument schema validation, rate limits, live feed | built |
 | 3 | Session labels and the exfiltration rule, approvals with timeout, tool pinning | built |
-| 4 | Red-team harness on a public agent-security benchmark, first results table | planned |
+| 4 | Red-team harness on a public agent-security benchmark, first results table | harness built; first recorded run not run yet |
 | 5 | Policy dry run against recorded traffic, attack lab, docs, release | planned |
 
 ## Licence

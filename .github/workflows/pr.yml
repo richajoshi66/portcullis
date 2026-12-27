@@ -36,6 +36,8 @@ jobs:
         run: pnpm check:architecture
       - name: Tests in workerd and Node (coverage floors are set in each vitest.config.ts)
         run: pnpm test
+      - name: Worker bundle within budget (built locally, not deployed)
+        run: pnpm check:bundle
       - name: Dependency audit
         run: pnpm audit --audit-level high
 

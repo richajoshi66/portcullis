@@ -65,8 +65,8 @@ Arguments arrive as JSON, so numbers are CEL doubles and `args.limit <= 10` comp
 
 For `tools/call`, two checks run before any rule:
 
-1. **The tool must be known.** The gateway learns each upstream's tools from the `tools/list` answers agents receive through it. A tool that was never listed through the gateway is refused.
-2. **The arguments must match the tool's input schema**, as the server listed it.
+1. **The tool must be known and not quarantined.** The gateway learns each upstream's tools from the `tools/list` answers agents receive through it, and pins the first definition of each. A tool that was never listed through the gateway is refused, and so is one whose definition changed until an administrator approves the change ([ADR 9](adr/0009-pin-tools-on-first-sight-and-withhold-changes.md)).
+2. **The arguments must match the tool's input schema**, as its pinned definition gives it.
 
 Either failure is recorded as `reject`, not `deny`: the call was malformed, not forbidden.
 

@@ -1,6 +1,6 @@
 /**
- * Control plane, `/api/*`: read and replace the policy, list the tool catalog, read and verify
- * the audit chain. Callers need the admin role.
+ * Control plane, `/api/*`: read and replace the policy, list the tool catalog and approve
+ * changed tools, read the calls feed, read and verify the audit chain. Callers need the admin role.
  * Verification here is bounded per request (the Workers free plan allows 10 ms of CPU); the
  * command-line verifier pages through the whole chain on its own machine.
  */
@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 import { sha256Hex } from "../audit/chain.ts";
-import type { Decision, PolicyEvent } from "../audit/event.ts";
+import type { AuditEvent, Decision, PolicyEvent, ToolEvent } from "../audit/event.ts";
 import { verifyWindow } from "../audit/writer.ts";
 import { AuthError, type Principal } from "../auth/token.ts";
 import { problem, requestIdFor } from "../core/http.ts";
@@ -17,6 +17,7 @@ import type { Gate } from "../gate/decide.ts";
 import { log } from "../core/log.ts";
 import { compilePolicy } from "../policy/compile.ts";
 import { MAX_POLICY_BYTES } from "../policy/document.ts";
+import { isUpstreamName } from "../config.ts";
 
 const POLICY_MEDIA = /^(application\/(x-)?yaml|text\/(x-)?yaml|text\/plain)\s*(;|$)/i;
 
@@ -38,8 +39,24 @@ function nonNegativeInt(value: string | undefined, fallback: number, max: number
   return Math.min(Number(value), max);
 }
 
+const TOOL_STATUSES: ReadonlySet<string> = new Set(["active", "quarantined"]);
+const HASH = /^[0-9a-f]{64}$/;
+
 export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
   const api = new Hono<Env>();
+
+  /** Queue an administrator's change for the audit chain. The change has happened either way. */
+  const auditChange = async (event: AuditEvent): Promise<void> => {
+    try {
+      await deps.audit(event);
+    } catch (error) {
+      log("error", "administrative change not queued for audit", {
+        requestId: event.requestId,
+        type: event.type,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
 
   api.use(async (c, next) => {
     const requestId = requestIdFor(c.req.header("x-request-id") ?? null, deps.newId);
@@ -133,15 +150,7 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
         version: stored.version,
         digest: stored.digest,
       };
-      try {
-        await deps.audit(event);
-      } catch (error) {
-        log("error", "policy change not queued for audit", {
-          requestId,
-          version: stored.version,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await auditChange(event);
       return c.json(
         { version: stored.version, digest: stored.digest, createdAt: stored.createdAt },
         201,
@@ -195,8 +204,70 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
 
   api.get("/tools", async (c) => {
     const upstream = c.req.query("upstream") ?? null;
-    return c.json({ tools: await gate.catalog.list(upstream) });
+    const status = c.req.query("status") ?? null;
+    if (status !== null && !TOOL_STATUSES.has(status)) {
+      return problem(
+        400,
+        "bad_request",
+        "status must be active or quarantined",
+        c.get("requestId"),
+      );
+    }
+    return c.json({
+      tools: await gate.catalog.list(upstream, status as "active" | "quarantined" | null),
+    });
   });
+
+  api.get("/tools/:upstream/:name", async (c) => {
+    const { upstream, name } = c.req.param();
+    const tool = isUpstreamName(upstream) ? await gate.catalog.find(upstream, name) : null;
+    if (tool === null) {
+      return problem(404, "not_found", "no such tool", c.get("requestId"));
+    }
+    return c.json({ tool, versions: await gate.catalog.versions(upstream, name) });
+  });
+
+  api.post(
+    "/tools/:upstream/:name/approve",
+    bodyLimit({
+      maxSize: 1024,
+      onError: (c) =>
+        problem(413, "too_large", "the request body is too large", c.get("requestId") as string),
+    }),
+    async (c) => {
+      const requestId = c.get("requestId");
+      const { upstream, name } = c.req.param();
+      const body = (await c.req.json().catch(() => null)) as { hash?: unknown } | null;
+      const hash = body?.hash;
+      if (typeof hash !== "string" || !HASH.test(hash)) {
+        return problem(
+          400,
+          "bad_request",
+          'send {"hash": "…"}, the SHA-256 of the version to approve',
+          requestId,
+        );
+      }
+      const tool = isUpstreamName(upstream)
+        ? await gate.catalog.approve(upstream, name, hash)
+        : null;
+      if (tool === null) {
+        return problem(404, "not_found", "no such tool, or no such version of it", requestId);
+      }
+      const event: ToolEvent = {
+        v: 1,
+        type: "tool",
+        id: deps.newId(),
+        at: new Date(deps.clock()).toISOString(),
+        requestId,
+        principal: c.get("principal").subject,
+        upstream,
+        tool: name,
+        hash,
+      };
+      await auditChange(event);
+      return c.json({ tool });
+    },
+  );
 
   api.get("/audit/records", async (c) => {
     const after = nonNegativeInt(c.req.query("after"), 0, Number.MAX_SAFE_INTEGER);

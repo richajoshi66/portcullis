@@ -1,8 +1,8 @@
 /**
  * Deciding one named call (`tools/call`, `resources/read`, `prompts/get`), in order:
  *
- * 1. For a tool call, the tool must be in the catalog, and its arguments must match the input
- *    schema the server listed for it. Failing either is a `reject`.
+ * 1. For a tool call, the tool must be in the catalog and not quarantined, and its arguments
+ *    must match the input schema of its pinned definition. Failing any of these is a `reject`.
  * 2. A policy must be in force; without one, every call is denied.
  * 3. The policy decides. A `rate_limit` verdict takes a token from its bucket.
  *
@@ -14,6 +14,7 @@ import { checkArguments } from "../inspect/schema.ts";
 import { evaluate, type CallFacts } from "../policy/evaluate.ts";
 import type { RateLimiter } from "../ports/rate-limit.ts";
 import type { NamedCall } from "../protocol/mcp.ts";
+import { readTool } from "../protocol/tools.ts";
 import type { CatalogView } from "./catalog.ts";
 import type { PolicySource } from "./policy-source.ts";
 
@@ -74,7 +75,22 @@ export async function decide(
         `Portcullis has no definition of the tool "${call.target}" on this server. List the server's tools through the gateway, then call one of them.`,
       );
     }
-    const check = checkArguments(entry.schemaHash, entry.inputSchema, call.arguments);
+    if (entry.status === "quarantined") {
+      return refused(
+        "reject",
+        "quarantined",
+        `The definition of the tool "${call.target}" changed after it was approved. Portcullis is holding the tool until an administrator reviews the change; use another tool or ask for a review.`,
+      );
+    }
+    const pinned = readTool(entry.definition);
+    if (pinned === null) {
+      return refused(
+        "reject",
+        "unknown-tool",
+        `Portcullis has no usable definition of "${call.target}".`,
+      );
+    }
+    const check = checkArguments(entry.hash, pinned.inputSchema, call.arguments);
     if (!check.ok) {
       return refused(
         "reject",

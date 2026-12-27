@@ -37,12 +37,12 @@ One Worker serves three entry points: `fetch` (the data plane and the control pl
 3. **Check the transport.** POST with `application/json`, or GET and DELETE for 2025-era sessions. The body is read with a hard stop at the size limit (1 MiB by default), whether or not it declares a length.
 4. **Parse and check** (`protocol/mcp.ts`, pure). One JSON-RPC message, no batches. The era is decided by the revision claimed in `params._meta`: a 2026-07-28 request must carry routing headers that match its body (`Mcp-Method` always; `Mcp-Name` on `tools/call`, `resources/read` and `prompts/get`; values may use the `=?base64?…?=` form); a 2025-era request is checked against `MCP-Protocol-Version` or defaults to 2025-03-26. See [ADR 2](adr/0002-serve-both-mcp-eras-with-the-body-authoritative.md).
 5. **Decide** (`gate/decide.ts`), for requests that act on a named capability: `tools/call`, `resources/read`, `prompts/get`. Everything else passes through.
-   - For a tool call, the tool must be in the catalog and its arguments must match the input schema the server listed for it (`inspect/schema.ts`). Failing either is a `reject`.
+   - For a tool call, the tool must be in the catalog and not quarantined, and its arguments must match the input schema of its pinned definition (`inspect/schema.ts`). Failing any of these is a `reject`.
    - The policy in force decides (`policy/`, pure): rules in order, first match wins, every evaluation error denies, no policy denies everything. See [POLICY.md](POLICY.md) and [ADR 5](adr/0005-cel-policies-first-match-fail-closed.md).
    - A `rate_limit` verdict takes a token from its bucket, a Durable Object per bucket ([ADR 7](adr/0007-rate-limits-in-durable-objects.md)).
    - A refused tool call is answered as a tool result with `isError: true` and a sentence the model can act on; other methods get a JSON-RPC error ([ADR 6](adr/0006-learn-tools-from-what-the-agent-sees.md)).
 6. **Forward** (`proxy/forward.ts`). Only allowlisted request headers go up; the client's token is replaced with the upstream's credential ([ADR 3](adr/0003-never-pass-a-client-token-through.md)). Redirects are not followed. The response streams back with an allowlisted set of headers; an upstream 401, 403 or redirect becomes 502.
-7. **Learn tools.** A successful `tools/list` answer is read (an event stream only until the answer arrives), its tools recorded in the catalog with hashes of their schemas and descriptions, and the same bytes handed on.
+7. **Pin tools.** A successful `tools/list` answer is read (an event stream only until the answer arrives) and its tools recorded: each definition is hashed, the first one seen for a tool is pinned, and a different one quarantines the tool. The agent receives the answer with only active, pinned tools in it ([ADR 9](adr/0009-pin-tools-on-first-sight-and-withhold-changes.md)).
 8. **Audit.** One event per authenticated request, sent in the background so the answer never waits for it. It names the decision, the reason, and the policy version and rule that decided.
 
 Every refusal is a JSON-RPC error with the request id echoed in `x-request-id`; errors elsewhere use the problem envelope.
@@ -63,13 +63,13 @@ An audit event (`audit/event.ts`) holds who, which upstream, the era and revisio
 
 Policy versions live in D1 (`policies`, append-only; the newest is in force). `PUT /api/policies` compiles a policy before storing it and records the change in the audit chain. Each isolate compiles the version in force once and keeps it for `CACHE_SECONDS` (15 by default); the isolate that stored a version uses it at once.
 
-The tool catalog lives in D1 (`tools`, one row per upstream and tool). Isolates cache hits, never misses.
+The tool catalog lives in D1: `tools` holds one row per upstream and tool, with its pinned hash and status, and `tool_versions` holds every definition seen. Recording a list is one batch of four statements, whatever the list's length. Isolates cache hits, never misses. `GET /api/tools/{upstream}/{name}` shows the versions, and `POST …/approve` pins one; approvals are audit records.
 
 `createGate` in `app.ts` builds these caches once per app, which `index.ts` builds once per isolate.
 
 ## The control plane
 
-`/api/policies` (GET, PUT), `/api/tools`, `/api/calls`, `/api/calls/{id}`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
+`/api/policies` (GET, PUT), `/api/tools` (and each tool's versions and approval), `/api/calls`, `/api/calls/{id}`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
 
 The CLI (`packages/cli`) runs `verify-audit` against that API or against exported files. Both call the same `verifyChain`, imported from the gateway package, so the offline check is the same code as the online one.
 

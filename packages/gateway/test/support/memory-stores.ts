@@ -3,7 +3,13 @@ import { takeToken, type Bucket } from "../../src/policy/bucket.ts";
 import type { Limit } from "../../src/policy/document.ts";
 import type { Appended, AnchorStore, AuditStore } from "../../src/ports/audit.ts";
 import type { CallLog, CallQuery, CallRow } from "../../src/ports/calls.ts";
-import type { ObservedTool, ToolCatalog, ToolEntry } from "../../src/ports/catalog.ts";
+import type {
+  ObservedTool,
+  ToolCatalog,
+  ToolEntry,
+  ToolStatus,
+  ToolVersion,
+} from "../../src/ports/catalog.ts";
 import type { PolicyStore, StoredPolicy } from "../../src/ports/policies.ts";
 import type { RateLimiter } from "../../src/ports/rate-limit.ts";
 
@@ -99,28 +105,92 @@ export class MemoryPolicyStore implements PolicyStore {
 }
 
 /** The tool catalog in memory, keeping each tool's first-seen time as the D1 upsert does. */
+/** The tool catalog contract in memory: pin on first sight, quarantine on change. */
 export class MemoryToolCatalog implements ToolCatalog {
-  readonly tools = new Map<string, ToolEntry>();
+  readonly tools = new Map<string, Omit<ToolEntry, "definition">>();
+  readonly versionsByTool = new Map<string, ToolVersion[]>();
   lookups = 0;
+
+  private entry(key: string): ToolEntry | null {
+    const tool = this.tools.get(key);
+    const pinned = this.versionsByTool.get(key)?.find((version) => version.hash === tool?.hash);
+    return tool === undefined || pinned === undefined
+      ? null
+      : { ...tool, definition: pinned.definition };
+  }
 
   find(upstream: string, name: string): Promise<ToolEntry | null> {
     this.lookups += 1;
-    return Promise.resolve(this.tools.get(`${upstream}\n${name}`) ?? null);
+    return Promise.resolve(this.entry(`${upstream}\n${name}`));
   }
 
-  record(tools: readonly ObservedTool[], at: string): Promise<void> {
+  record(
+    upstream: string,
+    tools: readonly ObservedTool[],
+    at: string,
+  ): Promise<readonly ToolEntry[]> {
     for (const tool of tools) {
-      const key = `${tool.upstream}\n${tool.name}`;
-      const firstSeen = this.tools.get(key)?.firstSeen ?? at;
-      this.tools.set(key, { ...tool, firstSeen, lastSeen: at });
+      const key = `${upstream}\n${tool.name}`;
+      const versions = this.versionsByTool.get(key) ?? [];
+      if (!versions.some((version) => version.hash === tool.hash)) {
+        versions.push({ hash: tool.hash, definition: tool.definition, firstSeen: at });
+      }
+      this.versionsByTool.set(key, versions);
+      const known = this.tools.get(key);
+      if (known === undefined) {
+        this.tools.set(key, {
+          upstream,
+          name: tool.name,
+          status: "active",
+          hash: tool.hash,
+          firstSeen: at,
+          lastSeen: at,
+          changedAt: null,
+        });
+      } else if (known.hash !== tool.hash) {
+        this.tools.set(key, {
+          ...known,
+          status: "quarantined",
+          lastSeen: at,
+          changedAt: known.status === "active" ? at : known.changedAt,
+        });
+      } else {
+        this.tools.set(key, { ...known, lastSeen: at });
+      }
     }
-    return Promise.resolve();
+    const names = new Set(tools.map((tool) => tool.name));
+    return Promise.resolve(
+      [...names]
+        .map((name) => this.entry(`${upstream}\n${name}`))
+        .filter((entry): entry is ToolEntry => entry !== null),
+    );
   }
 
-  list(upstream: string | null): Promise<readonly ToolEntry[]> {
+  list(upstream: string | null, status: ToolStatus | null): Promise<readonly ToolEntry[]> {
     return Promise.resolve(
-      [...this.tools.values()].filter((tool) => upstream === null || tool.upstream === upstream),
+      [...this.tools.keys()]
+        .map((key) => this.entry(key))
+        .filter((entry): entry is ToolEntry => entry !== null)
+        .filter(
+          (entry) =>
+            (upstream === null || entry.upstream === upstream) &&
+            (status === null || entry.status === status),
+        ),
     );
+  }
+
+  versions(upstream: string, name: string): Promise<readonly ToolVersion[]> {
+    return Promise.resolve(this.versionsByTool.get(`${upstream}\n${name}`) ?? []);
+  }
+
+  approve(upstream: string, name: string, hash: string): Promise<ToolEntry | null> {
+    const key = `${upstream}\n${name}`;
+    const known = this.tools.get(key);
+    if (known === undefined || !this.versionsByTool.get(key)?.some((v) => v.hash === hash)) {
+      return Promise.resolve(null);
+    }
+    this.tools.set(key, { ...known, hash, status: "active", changedAt: null });
+    return Promise.resolve(this.entry(key));
   }
 }
 

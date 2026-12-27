@@ -1,4 +1,4 @@
-import type { CallEvent, PolicyEvent } from "../../src/audit/event.ts";
+import type { CallEvent, PolicyEvent, ToolEvent } from "../../src/audit/event.ts";
 import { createAuthenticator } from "../../src/auth/token.ts";
 import { loadConfig } from "../../src/config.ts";
 import type { Deps } from "../../src/deps.ts";
@@ -19,6 +19,8 @@ export interface TestDeps extends Deps {
   /** Call events the data plane sent to the audit sink. */
   readonly events: CallEvent[];
   readonly policyEvents: PolicyEvent[];
+  /** Approved tool definitions. */
+  readonly toolEvents: ToolEvent[];
   readonly store: MemoryAuditStore;
   readonly calls: MemoryAuditStore;
   readonly anchors: MemoryAnchorStore;
@@ -51,6 +53,7 @@ export function testDeps(
   });
   const events: CallEvent[] = [];
   const policyEvents: PolicyEvent[] = [];
+  const toolEvents: ToolEvent[] = [];
   let id = 0;
   let now = Date.UTC(2027, 0, 4, 9, 0, 0);
   const clock = () => now;
@@ -73,8 +76,10 @@ export function testDeps(
     audit: (event) => {
       if (event.type === "call") {
         events.push(event);
-      } else {
+      } else if (event.type === "policy") {
         policyEvents.push(event);
+      } else {
+        toolEvents.push(event);
       }
       return Promise.resolve();
     },
@@ -88,6 +93,7 @@ export function testDeps(
     newId: () => `id-${String(++id).padStart(8, "0")}`,
     events,
     policyEvents,
+    toolEvents,
     advance(ms) {
       now += ms;
     },

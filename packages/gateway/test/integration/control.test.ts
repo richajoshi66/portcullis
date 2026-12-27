@@ -21,6 +21,16 @@ async function get(deps: TestDeps, path: string, bearer: string | null) {
   );
 }
 
+/** A listed tool as the catalog receives it; `version` stands in for its hash. */
+function listed(name: string, version: string) {
+  return {
+    upstream: "notes",
+    name,
+    hash: version.repeat(64),
+    definition: { name, description: `version ${version}`, inputSchema: { type: "object" } },
+  };
+}
+
 function events(n: number): CallEvent[] {
   return Array.from({ length: n }, (_, i) => ({
     v: 1,
@@ -240,30 +250,73 @@ describe("managing the policy", () => {
     expect(await response.json()).toMatchObject({ error: { code: "no_policy" } });
   });
 
-  it("lists the tool catalog, for one upstream or all", async () => {
+  it("lists the tool catalog, for one upstream or all, and by status", async () => {
     const deps = testDeps(demoUpstream().fetch);
-    await deps.catalog.record(
-      [
-        {
-          upstream: "notes",
-          name: "notes.search",
-          title: null,
-          description: "Search",
-          inputSchema: { type: "object" },
-          schemaHash: "a".repeat(64),
-          descriptionHash: "b".repeat(64),
-        },
-      ],
-      "2027-01-04T09:00:00.000Z",
-    );
+    await deps.catalog.record("notes", [listed("notes.search", "a")], "2027-01-04T09:00:00.000Z");
     const bearer = await token(ADMIN);
     expect(await (await get(deps, "/api/tools?upstream=notes", bearer)).json()).toMatchObject({
-      tools: [{ name: "notes.search", firstSeen: "2027-01-04T09:00:00.000Z" }],
+      tools: [{ name: "notes.search", status: "active", firstSeen: "2027-01-04T09:00:00.000Z" }],
     });
     expect(await (await get(deps, "/api/tools?upstream=other", bearer)).json()).toEqual({
       tools: [],
     });
     expect(await (await get(deps, "/api/tools", bearer)).json()).toMatchObject({ tools: [{}] });
+    expect(await (await get(deps, "/api/tools?status=quarantined", bearer)).json()).toEqual({
+      tools: [],
+    });
+    expect((await get(deps, "/api/tools?status=maybe", bearer)).status).toBe(400);
+  });
+
+  it("shows a changed tool's versions, approves one, and audits who did", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    await deps.catalog.record("notes", [listed("notes.search", "a")], "2027-01-04T09:00:00.000Z");
+    await deps.catalog.record("notes", [listed("notes.search", "b")], "2027-01-05T09:00:00.000Z");
+    const bearer = await token(ADMIN);
+    const detail = await (await get(deps, "/api/tools/notes/notes.search", bearer)).json();
+    expect(detail).toMatchObject({
+      tool: { status: "quarantined", hash: "a".repeat(64) },
+      versions: [
+        { hash: "a".repeat(64) },
+        { hash: "b".repeat(64), definition: listed("notes.search", "b").definition },
+      ],
+    });
+    const approve = (path: string, body: unknown) =>
+      createApp(deps).fetch(
+        new Request(new URL(path, TEST_PUBLIC_URL), {
+          method: "POST",
+          headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        {},
+        createExecutionContext(),
+      );
+    expect((await approve("/api/tools/notes/notes.search/approve", { hash: "nope" })).status).toBe(
+      400,
+    );
+    expect(
+      (await approve("/api/tools/notes/notes.search/approve", { hash: "f".repeat(64) })).status,
+    ).toBe(404);
+    expect(
+      (await approve("/api/tools/NOT_AN_UPSTREAM/x/approve", { hash: "b".repeat(64) })).status,
+    ).toBe(404);
+    const approved = await approve("/api/tools/notes/notes.search/approve", {
+      hash: "b".repeat(64),
+    });
+    expect(approved.status).toBe(200);
+    expect(await approved.json()).toMatchObject({
+      tool: { status: "active", hash: "b".repeat(64) },
+    });
+    expect(deps.toolEvents).toEqual([
+      expect.objectContaining({
+        type: "tool",
+        principal: "agent-1",
+        upstream: "notes",
+        tool: "notes.search",
+        hash: "b".repeat(64),
+      }),
+    ]);
+    expect((await get(deps, "/api/tools/notes/missing", bearer)).status).toBe(404);
+    expect((await get(deps, "/api/tools/NOT_AN_UPSTREAM/x", bearer)).status).toBe(404);
   });
 });
 

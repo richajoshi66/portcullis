@@ -10,17 +10,18 @@ import { durableRateLimiter } from "../../src/ports/cloudflare/rate-limiter.ts";
 import { token } from "../support/tokens.ts";
 
 beforeEach(async () => {
-  await env.DB.batch([env.DB.prepare("DELETE FROM policies"), env.DB.prepare("DELETE FROM tools")]);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM policies"),
+    env.DB.prepare("DELETE FROM tools"),
+    env.DB.prepare("DELETE FROM tool_versions"),
+  ]);
 });
 
-const tool = (name: string, schemaHash: string) => ({
+const tool = (name: string, version: string) => ({
   upstream: "demo",
   name,
-  title: null,
-  description: `the ${name} tool`,
-  inputSchema: { type: "object", properties: { q: { type: "string" } } },
-  schemaHash,
-  descriptionHash: "d".repeat(64),
+  hash: version.repeat(64),
+  definition: { name, description: `the ${name} tool, version ${version}`, inputSchema: {} },
 });
 
 describe("the D1 policy store", () => {
@@ -51,23 +52,83 @@ describe("the D1 policy store", () => {
 });
 
 describe("the D1 tool catalog", () => {
-  it("inserts tools, refreshes them in place, and keeps when each was first seen", async () => {
+  const DAY1 = "2027-01-04T09:00:00.000Z";
+  const DAY2 = "2027-01-05T09:00:00.000Z";
+  const DAY3 = "2027-01-06T09:00:00.000Z";
+
+  it("pins each tool on first sight and refreshes it while the definition holds", async () => {
     const catalog = new D1ToolCatalog(env.DB);
-    await catalog.record(
-      [tool("search", "a".repeat(64)), tool("delete", "a".repeat(64))],
-      "2027-01-04T09:00:00.000Z",
-    );
-    await catalog.record([tool("search", "b".repeat(64))], "2027-01-05T09:00:00.000Z");
+    const first = await catalog.record("demo", [tool("search", "a"), tool("delete", "a")], DAY1);
+    expect(first.map((entry) => [entry.name, entry.status])).toEqual([
+      ["delete", "active"],
+      ["search", "active"],
+    ]);
+    await catalog.record("demo", [tool("search", "a")], DAY2);
     expect(await catalog.find("demo", "search")).toEqual({
-      ...tool("search", "b".repeat(64)),
-      firstSeen: "2027-01-04T09:00:00.000Z",
-      lastSeen: "2027-01-05T09:00:00.000Z",
+      upstream: "demo",
+      name: "search",
+      status: "active",
+      hash: "a".repeat(64),
+      definition: tool("search", "a").definition,
+      firstSeen: DAY1,
+      lastSeen: DAY2,
+      changedAt: null,
     });
     expect(await catalog.find("demo", "missing")).toBeNull();
-    expect((await catalog.list("demo")).map((entry) => entry.name)).toEqual(["delete", "search"]);
-    expect(await catalog.list("other")).toEqual([]);
-    expect(await catalog.list(null)).toHaveLength(2);
-    await catalog.record([], "2027-01-06T09:00:00.000Z");
+    expect(await catalog.list("other", null)).toEqual([]);
+    expect(await catalog.list(null, null)).toHaveLength(2);
+    expect(await catalog.record("demo", [], DAY3)).toEqual([]);
+  });
+
+  it("quarantines a changed tool, keeps the pinned definition, and remembers every version", async () => {
+    const catalog = new D1ToolCatalog(env.DB);
+    await catalog.record("demo", [tool("search", "a"), tool("delete", "a")], DAY1);
+    const changed = await catalog.record("demo", [tool("search", "b"), tool("delete", "a")], DAY2);
+    expect(changed.find((entry) => entry.name === "search")).toMatchObject({
+      status: "quarantined",
+      hash: "a".repeat(64),
+      definition: tool("search", "a").definition,
+      changedAt: DAY2,
+    });
+    // Seeing the pinned definition again, or a third one, keeps it quarantined since day 2.
+    await catalog.record("demo", [tool("search", "a")], DAY3);
+    await catalog.record("demo", [tool("search", "c")], DAY3);
+    expect(await catalog.find("demo", "search")).toMatchObject({
+      status: "quarantined",
+      changedAt: DAY2,
+      lastSeen: DAY3,
+    });
+    expect((await catalog.list(null, "quarantined")).map((entry) => entry.name)).toEqual([
+      "search",
+    ]);
+    expect((await catalog.list("demo", "active")).map((entry) => entry.name)).toEqual(["delete"]);
+    expect((await catalog.versions("demo", "search")).map((version) => version.hash)).toEqual([
+      "a".repeat(64),
+      "b".repeat(64),
+      "c".repeat(64),
+    ]);
+  });
+
+  it("pins the first of two entries with one name, and quarantines on the second", async () => {
+    const catalog = new D1ToolCatalog(env.DB);
+    const [entry] = await catalog.record("demo", [tool("search", "a"), tool("search", "b")], DAY1);
+    expect(entry).toMatchObject({ status: "quarantined", hash: "a".repeat(64) });
+  });
+
+  it("approves only a version it has seen, and pins it", async () => {
+    const catalog = new D1ToolCatalog(env.DB);
+    await catalog.record("demo", [tool("search", "a")], DAY1);
+    await catalog.record("demo", [tool("search", "b")], DAY2);
+    expect(await catalog.approve("demo", "search", "f".repeat(64))).toBeNull();
+    expect(await catalog.approve("demo", "missing", "b".repeat(64))).toBeNull();
+    expect(await catalog.approve("demo", "search", "b".repeat(64))).toMatchObject({
+      status: "active",
+      hash: "b".repeat(64),
+      definition: tool("search", "b").definition,
+      changedAt: null,
+    });
+    const [again] = await catalog.record("demo", [tool("search", "b")], DAY3);
+    expect(again?.status).toBe("active");
   });
 });
 

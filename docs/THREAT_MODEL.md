@@ -39,6 +39,7 @@ What Portcullis defends against as of milestone 2, how, and what it does not def
 | A broken policy is stored and denies or allows by accident | Policies are compiled before storing; a stored policy that stops compiling denies every call | `control.test.ts`, `integration/policy.test.ts` |
 | Malformed arguments reach a tool (type confusion, missing fields, extra fields the tool trusts) | Arguments are checked against the input schema the server listed before forwarding | `inspect.test.ts`, `integration/policy.test.ts` |
 | Calls to tools the agent was never shown | Tools are learned from `tools/list` answers seen through the gateway; any other tool is refused | `integration/policy.test.ts` |
+| A server changes a tool after it was trusted: a wider schema, or a description rewritten to instruct the model ("rug pull") | The first definition is pinned by hash; any change quarantines the tool, withholds it from the lists the agent receives, and refuses calls until an administrator approves a version | `pinning.test.ts` (official SDK client, both eras), `adapters.test.ts` |
 | An agent floods a tool | `rate_limit` rules count per bucket in a Durable Object, consistent across isolates | `bucket.test.ts` (property test), `adapters.test.ts`, `integration/policy.test.ts` |
 | Policy changes nobody can account for | Each change is an audit record: who, which version, the SHA-256 of its text; each call names the version and rule | `control.test.ts` |
 | Billion-laughs YAML in a policy | YAML aliases are refused; policies are capped at 64 KiB | `policy.test.ts` |
@@ -52,11 +53,12 @@ These are known, deliberate gaps as of milestone 2.
 | Gap | Why it is open | Planned |
 |---|---|---|
 | **A policy change takes up to `CACHE_SECONDS` (15 s by default) to reach every isolate** | Reading the policy from D1 on every call costs latency | Lower the setting; the isolate that stored it applies it at once |
-| **The last `tools/list` wins.** A server that widens a tool's schema widens what the gateway accepts | Pinning needs quarantine and review | Tool pinning and diffs (milestone 3), using the hashes already recorded |
+| **Trust on first use.** The first definition seen is pinned, so a server hostile from the start gets its tools pinned | Approving every new tool would leave a fresh deployment with nothing usable | An option to quarantine new tools too |
+| **A quarantine reaches other isolates within `CACHE_SECONDS`**; until then they may still allow calls to the tool (with its pinned schema) | Reading the catalog on every call costs latency | The isolate that saw the change acts at once; lower the setting |
 | **Schema `pattern`s from the upstream run as JavaScript regular expressions** on caller arguments, so a hostile server can make validation slow | The Workers-compatible validator uses JavaScript `RegExp` | The Workers CPU limit ends the request; an RE2 validator would close it |
 | **A policy is only as good as its order.** A broad `allow` above a `deny` wins | First match is the chosen semantics | The starter policy; the dry run (milestone 5) |
 | **Prompt injection and exfiltration.** Text in a tool result can steer the agent into a harmful next call | Needs session state across calls | Session labels and the exfiltration rule (milestone 3) |
-| **Tool descriptions can change after approval** ("rug pull"), and their annotations are untrusted | Needs pinning | Tool pinning and diffs (milestone 3) |
+| **Tool annotations** (`readOnlyHint` and the like) are the server's claims | They are pinned, but not verified | Operator-assigned labels in the policy (milestone 3) |
 | **Audit is fail-open.** If the queue refuses an event, the call has already happened | Failing closed would let a queue outage stop all tools | The loss is logged as an error. Revisit with a counter and an alert |
 | **Unauthenticated requests are not audited or rate-limited** | There is no principal to record or count | Cloudflare's own protections; a per-address limit in front of authentication later |
 | **Records after the last anchor** can be dropped unnoticed until the next anchor | Anchors are daily | A shorter interval if it matters |

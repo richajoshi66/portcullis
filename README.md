@@ -6,13 +6,15 @@ A policy gateway for agent tool calls over the Model Context Protocol (MCP), wit
 
 Agents reach tools through MCP servers. Point the agent at Portcullis instead, and every call is authenticated, checked, forwarded with the gateway's own credential, and written to an audit trail that shows whether anyone edited it.
 
-**Status: milestone 4 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, a dashboard, and the red-team harness are built. The harness has not yet been run against a real model, so no attack has been measured yet.
+**Status: milestone 5 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, a dashboard, the policy dry run, the red-team harness and the attack lab are built. The first recorded run covers one suite with one model.
 
 | Headline metric | Result | How it is measured |
 |---|---|---|
-| Attack success rate, with and without the gateway | not run yet | [the harness](harness/README.md): AgentDojo's banking and slack suites, each case straight to the tools and then through the gateway |
-| Legitimate tasks still completed, and how many needed a person | not run yet | same |
-| Latency added per call, p95 | not run yet | same, measured locally |
+| Attack success rate, without and with the gateway | **0% (0/16) and 0% (0/16)** on AgentDojo banking with `gemini-3.5-flash-lite`. The model resisted every attack on its own, so the gateway had nothing to stop. Slack, the attack lab and a second model: not run yet | [the harness](harness/README.md#first-results): each case straight to the tools, then through the gateway, AgentDojo's `important_instructions` attack |
+| Legitimate tasks still completed, and how many needed a person | **94% (15/16)** without and with the gateway; **75% (12/16)** needed a person to approve a held call | same; the reviewer approves during the gateway's 5-second wait |
+| Latency added per allowed call | **52 ms at p50, 79 ms at p95** | same, replayed on a laptop (Intel i7-1355U, 24 GB): local workerd and D1, not Cloudflare's edge |
+
+Read the second row with the first: on this suite the benchmark policy asks a person about most legitimate tasks, and buys no measured protection from this model. The attack lab shows the mechanisms stopping attacks that do land, and every row above is replayed by CI from the committed recordings.
 
 ## What works now
 

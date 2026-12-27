@@ -35,9 +35,15 @@
   "r2_buckets": [{ "binding": "AUDIT_ANCHORS", "bucket_name": "portcullis-audit-anchors" }],
   // One Durable Object per rate-limit bucket (SQLite-backed, as the free plan requires).
   "durable_objects": {
-    "bindings": [{ "name": "RATE_LIMITER", "class_name": "RateLimiterObject" }],
+    "bindings": [
+      { "name": "RATE_LIMITER", "class_name": "RateLimiterObject" },
+      { "name": "SESSIONS", "class_name": "SessionObject" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RateLimiterObject"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RateLimiterObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["SessionObject"] },
+  ],
   // The daily anchor, just after midnight UTC.
   "triggers": { "crons": ["5 0 * * *"] },
 }

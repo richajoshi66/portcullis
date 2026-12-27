@@ -6,6 +6,7 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 
 ### Added
 
+- Session labels: `classify` entries in the policy label calls (`tool.labels`) and the taints their answers bring into the session (`session.labels`). Sessions are the token subject plus an optional `Portcullis-Session` header, held in a Durable Object per session and ended after `SESSION_IDLE_SECONDS` idle. Taints are stored before the answer reaches the agent, or the answer is withheld. Audit records carry the session, labels and taints. The starter policy gains classify examples and the exfiltration rule.
 - Tool pinning: the first definition of each tool is pinned by hash; a changed definition quarantines the tool, withholds it from the tool lists agents receive, and refuses calls to it until approved. `GET /api/tools?status=`, `GET /api/tools/{upstream}/{name}` (versions) and `POST /api/tools/{upstream}/{name}/approve`, audited.
 - Policies: YAML with CEL conditions, first match wins, every evaluation error denies, no policy denies everything. Compiled and checked for unknown variables and functions before being stored; versioned in D1; each change audited. `GET` and `PUT /api/policies`.
 - Argument checks against each tool's input schema, learned from the `tools/list` answers agents receive (JSON or event streams). Calls to tools never listed are refused. `GET /api/tools`.

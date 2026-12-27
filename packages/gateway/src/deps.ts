@@ -6,6 +6,7 @@ import type { CallLog } from "./ports/calls.ts";
 import type { ToolCatalog } from "./ports/catalog.ts";
 import type { PolicyStore } from "./ports/policies.ts";
 import type { RateLimiter } from "./ports/rate-limit.ts";
+import type { Sessions } from "./ports/sessions.ts";
 import type { Fetcher } from "./proxy/forward.ts";
 
 export interface Deps {
@@ -21,6 +22,7 @@ export interface Deps {
   readonly policies: PolicyStore;
   readonly catalog: ToolCatalog;
   readonly rateLimit: RateLimiter;
+  readonly sessions: Sessions;
   /** Milliseconds since the epoch. */
   readonly clock: () => number;
   readonly newId: () => string;

@@ -17,6 +17,8 @@ export function createGate(deps: Deps): Gate {
     policies: new PolicySource(deps.policies, ttl, deps.clock),
     catalog: new CatalogView(deps.catalog, ttl, deps.clock),
     rateLimit: deps.rateLimit,
+    sessions: deps.sessions,
+    sessionIdleMs: deps.config.sessionIdleMs,
   };
 }
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { compilePolicy, type CompiledPolicy } from "../../src/policy/compile.ts";
 import { readPolicy } from "../../src/policy/document.ts";
-import { evaluate, toCel, type CallFacts } from "../../src/policy/evaluate.ts";
+import { classify, evaluate, toCel, type CallFacts } from "../../src/policy/evaluate.ts";
 
 function compiled(text: string, version = 1): CompiledPolicy {
   const result = compilePolicy(text, version);
@@ -26,6 +26,7 @@ function facts(overrides: Partial<CallFacts> = {}): CallFacts {
     target: "notes.search",
     tool: { name: "notes.search", labels: [] },
     args: { query: "plans" },
+    session: { labels: [] },
     ...overrides,
   };
 }
@@ -318,5 +319,112 @@ rules:
       }),
       { numRuns: 300 },
     );
+  });
+});
+
+const LABELS = `
+default: allow
+rules:
+  - id: exfiltration-needs-a-human
+    when: >
+      "external_send" in tool.labels &&
+      "untrusted_content" in session.labels && "sensitive_read" in session.labels
+    then: deny
+classify:
+  - id: web-is-untrusted
+    when: upstream == "web"
+    taints: [untrusted_content]
+  - id: mail-sends-out
+    when: tool.name == "mail.send"
+    labels: [external_send]
+  - id: mail-is-private-too
+    description: Reading mail brings private data and outside text.
+    when: tool.name == "mail.read"
+    taints: [sensitive_read, untrusted_content]
+`;
+
+describe("classifying calls", () => {
+  const about = (tool: string, upstream = "mail") => ({
+    principal: { subject: "agent-1", roles: [] },
+    upstream,
+    method: "tools/call",
+    target: tool,
+    tool: { name: tool },
+    args: {},
+  });
+
+  it("reads classify entries, which are optional", () => {
+    const read = readPolicy(LABELS);
+    expect(read.ok && read.value.classify[2]).toEqual({
+      id: "mail-is-private-too",
+      description: "Reading mail brings private data and outside text.",
+      when: 'tool.name == "mail.read"',
+      labels: [],
+      taints: ["sensitive_read", "untrusted_content"],
+    });
+    expect(compiled("default: deny\nrules: []\n").classify).toEqual([]);
+  });
+
+  it("refuses entries without labels or taints, bad label names, and repeated ids", () => {
+    expect(issuesOf("default: deny\nrules: []\nclassify:\n  - { id: a, when: 'true' }\n")).toEqual([
+      { path: "/classify/0", message: "an entry needs labels, taints or both" },
+    ]);
+    expect(
+      issuesOf(
+        "default: deny\nrules: []\nclassify:\n  - { id: a, when: 'true', labels: [Bad-Label] }\n",
+      ),
+    ).toMatchObject([{ path: "/classify/0/labels/0" }]);
+    expect(
+      issuesOf(
+        "default: deny\nrules: []\nclassify:\n  - { id: a, when: 'true', taints: [x] }\n  - { id: a, when: 'true', taints: [y] }\n",
+      ),
+    ).toEqual([{ path: "/classify/1/id", message: 'duplicate classify id "a"' }]);
+  });
+
+  it("refuses a classify condition that reads the session", () => {
+    expect(
+      issuesOf(
+        "default: deny\nrules: []\nclassify:\n  - { id: a, when: '\"x\" in session.labels', taints: [y] }\n",
+      ),
+    ).toEqual([{ path: "/classify/0/when", message: 'unknown variable "session"' }]);
+  });
+
+  it("applies every matching entry, not just the first", () => {
+    const policy = compiled(LABELS);
+    expect(classify(policy, about("mail.send", "web"))).toEqual({
+      ok: true,
+      labels: ["external_send"],
+      taints: ["untrusted_content"],
+    });
+    expect(classify(policy, about("mail.read"))).toEqual({
+      ok: true,
+      labels: [],
+      taints: ["sensitive_read", "untrusted_content"],
+    });
+    expect(classify(policy, about("notes.search"))).toEqual({ ok: true, labels: [], taints: [] });
+  });
+
+  it("fails the whole classification when an entry errors or is not a boolean", () => {
+    const erring = compiled(
+      "default: allow\nrules: []\nclassify:\n  - { id: fine, when: 'true', taints: [a] }\n  - { id: broken, when: 'args.missing == 1', taints: [b] }\n",
+    );
+    expect(classify(erring, about("x"))).toEqual({ ok: false, entry: "broken" });
+    const notBool = compiled(
+      "default: allow\nrules: []\nclassify:\n  - { id: odd, when: '1', labels: [a] }\n",
+    );
+    expect(classify(notBool, about("x"))).toEqual({ ok: false, entry: "odd" });
+  });
+
+  it("lets rules combine the call's labels with the session's", () => {
+    const policy = compiled(LABELS);
+    const send = facts({ tool: { name: "mail.send", labels: ["external_send"] } });
+    expect(evaluate(policy, send)).toEqual({ effect: "allow", rule: null });
+    expect(evaluate(policy, { ...send, session: { labels: ["untrusted_content"] } })).toEqual({
+      effect: "allow",
+      rule: null,
+    });
+    expect(
+      evaluate(policy, { ...send, session: { labels: ["sensitive_read", "untrusted_content"] } }),
+    ).toMatchObject({ effect: "deny", rule: "exfiltration-needs-a-human", cause: "rule" });
   });
 });

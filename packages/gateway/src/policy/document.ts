@@ -13,6 +13,18 @@
  *     then: rate_limit
  *     limit: { requests: 30, per: 1m }
  *     key: principal.subject
+ *   - id: exfiltration-needs-a-human
+ *     when: >
+ *       "external_send" in tool.labels &&
+ *       "untrusted_content" in session.labels && "sensitive_read" in session.labels
+ *     then: deny
+ * classify:
+ *   - id: web-is-untrusted
+ *     when: upstream == "web"
+ *     taints: [untrusted_content]
+ *   - id: mail-sends-out
+ *     when: tool.name == "mail.send"
+ *     labels: [external_send]
  * ```
  *
  * The conditions are compiled separately (`compile.ts`); this module checks only the shape.
@@ -38,9 +50,23 @@ export interface RuleSource {
   readonly key: string | null;
 }
 
+/**
+ * Labels for calls. Every matching entry applies (unlike rules, where the first match decides):
+ * `labels` describe the call, seen by rules as `tool.labels`; `taints` are added to the
+ * session's labels once the upstream has answered, seen by rules as `session.labels`.
+ */
+export interface ClassifySource {
+  readonly id: string;
+  readonly description: string | null;
+  readonly when: string;
+  readonly labels: readonly string[];
+  readonly taints: readonly string[];
+}
+
 export interface PolicyDocument {
   readonly default: "allow" | "deny";
   readonly rules: readonly RuleSource[];
+  readonly classify: readonly ClassifySource[];
 }
 
 export interface PolicyIssue {
@@ -65,8 +91,24 @@ const SCHEMA: Schema = {
   properties: {
     default: { enum: ["allow", "deny"] },
     rules: { type: "array", maxItems: 200, items: { $ref: "#/$defs/rule" } },
+    classify: { type: "array", maxItems: 200, items: { $ref: "#/$defs/classify" } },
   },
   $defs: {
+    label: { type: "string", pattern: "^[a-z][a-z0-9_]{0,31}$" },
+    labels: { type: "array", maxItems: 16, uniqueItems: true, items: { $ref: "#/$defs/label" } },
+    classify: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "when"],
+      anyOf: [{ required: ["labels"] }, { required: ["taints"] }],
+      properties: {
+        id: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
+        description: { type: "string", maxLength: 500 },
+        when: { type: "string", minLength: 1, maxLength: 2000 },
+        labels: { $ref: "#/$defs/labels" },
+        taints: { $ref: "#/$defs/labels" },
+      },
+    },
     rule: {
       type: "object",
       additionalProperties: false,
@@ -98,7 +140,7 @@ const SCHEMA: Schema = {
 const validator = new Validator(SCHEMA, "2020-12", false);
 
 /** Errors from keywords that only wrap other errors say nothing new. */
-const WRAPPERS = new Set(["properties", "items", "$ref", "allOf", "if", "then", "else", "anyOf"]);
+const WRAPPERS = new Set(["properties", "items", "$ref", "allOf", "if", "then", "else"]);
 
 const ELSE_MESSAGE = "limit and key belong only to rules whose decision is rate_limit";
 
@@ -110,10 +152,16 @@ function schemaIssues(value: unknown): PolicyIssue[] {
       continue;
     }
     const path = error.instanceLocation.replace(/^#/, "");
+    // The only anyOf is a classify entry's "labels or taints"; one message says it.
+    if (error.keyword === "required" && error.keywordLocation.includes("/anyOf/")) {
+      continue;
+    }
     const message =
       error.keyword === "not" && error.keywordLocation.endsWith("/else/not")
         ? ELSE_MESSAGE
-        : error.error;
+        : error.keyword === "anyOf"
+          ? "an entry needs labels, taints or both"
+          : error.error;
     if (!issues.some((issue) => issue.path === path && issue.message === message)) {
       issues.push({ path, message });
     }
@@ -134,6 +182,14 @@ interface RawRule {
   message?: string;
   limit?: { requests: number; per: string };
   key?: string;
+}
+
+interface RawClassify {
+  id: string;
+  description?: string;
+  when: string;
+  labels?: string[];
+  taints?: string[];
 }
 
 /** Parse and check a policy's text. Never throws on bad input: every problem is an issue. */
@@ -170,7 +226,7 @@ export function readPolicy(text: string): Read<PolicyDocument> {
   if (issues.length > 0) {
     return { ok: false, issues: issues.slice(0, MAX_ISSUES) };
   }
-  const raw = value as { default: "allow" | "deny"; rules: RawRule[] };
+  const raw = value as { default: "allow" | "deny"; rules: RawRule[]; classify?: RawClassify[] };
   const seen = new Set<string>();
   const rules: RuleSource[] = [];
   raw.rules.forEach((rule, index) => {
@@ -201,8 +257,25 @@ export function readPolicy(text: string): Read<PolicyDocument> {
       key: rule.key ?? null,
     });
   });
+  const classified = new Set<string>();
+  const classify: ClassifySource[] = (raw.classify ?? []).map((entry, index) => {
+    if (classified.has(entry.id)) {
+      issues.push({
+        path: `/classify/${String(index)}/id`,
+        message: `duplicate classify id "${entry.id}"`,
+      });
+    }
+    classified.add(entry.id);
+    return {
+      id: entry.id,
+      description: entry.description ?? null,
+      when: entry.when,
+      labels: entry.labels ?? [],
+      taints: entry.taints ?? [],
+    };
+  });
   if (issues.length > 0) {
     return { ok: false, issues: issues.slice(0, MAX_ISSUES) };
   }
-  return { ok: true, value: { default: raw.default, rules } };
+  return { ok: true, value: { default: raw.default, rules, classify } };
 }

@@ -24,7 +24,12 @@ export function gateway(deps: TestDeps) {
   return { fetchThrough, settle };
 }
 
-export async function connect(era: Era, fetchThrough: FetchThrough, bearer: string) {
+export async function connect(
+  era: Era,
+  fetchThrough: FetchThrough,
+  bearer: string,
+  headers: Readonly<Record<string, string>> = {},
+) {
   const client = new Client(
     { name: "test-agent", version: "1.0.0" },
     era === "modern" ? { versionNegotiation: { mode: { pin: MODERN_REVISION } } } : {},
@@ -32,7 +37,7 @@ export async function connect(era: Era, fetchThrough: FetchThrough, bearer: stri
   await client.connect(
     new StreamableHTTPClientTransport(new URL("/mcp/notes", TEST_PUBLIC_URL), {
       fetch: fetchThrough,
-      requestInit: { headers: { authorization: `Bearer ${bearer}` } },
+      requestInit: { headers: { authorization: `Bearer ${bearer}`, ...headers } },
     }),
   );
   return client;

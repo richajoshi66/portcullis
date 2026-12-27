@@ -78,6 +78,12 @@ const canaries: { name: string; path: string; code: string; rule: string }[] = [
     rule: "decisions-are-pure",
   },
   {
+    name: "session label expiry reads the clock itself",
+    path: `${GW}/policy/session.ts`,
+    code: `export const expired = (seenAt: number) => Date.now() - seenAt > 1000;\n`,
+    rule: "decisions-are-pure",
+  },
+  {
     name: "a policy decision mints its own ids",
     path: `${GW}/policy/evaluate.ts`,
     code: `export const id = () => crypto.randomUUID();\n`,

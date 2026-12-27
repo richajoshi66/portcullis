@@ -18,16 +18,19 @@ import { D1ToolCatalog } from "./ports/cloudflare/d1-tool-catalog.ts";
 import { durableRateLimiter, type RateLimiterObject } from "./ports/cloudflare/rate-limiter.ts";
 import { queueSink } from "./ports/cloudflare/queue-sink.ts";
 import { R2AnchorStore } from "./ports/cloudflare/r2-anchor-store.ts";
+import { durableSessions, type SessionObject } from "./ports/cloudflare/session-store.ts";
 
 export interface Env {
   readonly DB: D1Database;
   readonly AUDIT_QUEUE: Queue<AuditEvent>;
   readonly AUDIT_ANCHORS: R2Bucket;
   readonly RATE_LIMITER: DurableObjectNamespace<RateLimiterObject>;
+  readonly SESSIONS: DurableObjectNamespace<SessionObject>;
   readonly [variable: string]: unknown;
 }
 
 export { RateLimiterObject } from "./ports/cloudflare/rate-limiter.ts";
+export { SessionObject } from "./ports/cloudflare/session-store.ts";
 
 let built: { readonly env: Env; readonly deps: Deps; readonly app: Hono } | undefined;
 
@@ -45,6 +48,7 @@ function depsFor(env: Env): Deps {
     policies: new D1PolicyStore(env.DB),
     catalog: new D1ToolCatalog(env.DB),
     rateLimit: durableRateLimiter(env.RATE_LIMITER),
+    sessions: durableSessions(env.SESSIONS),
     clock: () => Date.now(),
     newId: () => crypto.randomUUID(),
   };

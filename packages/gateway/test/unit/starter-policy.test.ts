@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import starter from "../../policies/starter.yaml?raw";
 import { compilePolicy } from "../../src/policy/compile.ts";
-import { evaluate, type CallFacts } from "../../src/policy/evaluate.ts";
+import { classify, evaluate, type CallFacts } from "../../src/policy/evaluate.ts";
 
 const call = (roles: string[], tool: string, args: Record<string, unknown> = {}): CallFacts => ({
   principal: { subject: "agent-1", roles },
@@ -11,6 +11,7 @@ const call = (roles: string[], tool: string, args: Record<string, unknown> = {})
   target: tool,
   tool: { name: tool, labels: [] },
   args,
+  session: { labels: [] },
 });
 
 describe("the starter policy", () => {
@@ -47,5 +48,36 @@ describe("the starter policy", () => {
         tool: { name: "", labels: [] },
       }),
     ).toEqual(["deny", "no-local-files"]);
+  });
+
+  it("labels web, mail and notes tools, and stops a session that read both from sending", () => {
+    if (!compiled.ok) {
+      return;
+    }
+    const labelsOf = (tool: string, upstream = "demo") =>
+      classify(compiled.value, { ...call(["agent"], tool), upstream, tool: { name: tool } });
+    expect(labelsOf("web.fetch")).toEqual({ ok: true, labels: [], taints: ["untrusted_content"] });
+    expect(labelsOf("page.get", "browser")).toMatchObject({ taints: ["untrusted_content"] });
+    expect(labelsOf("mail.read")).toMatchObject({
+      taints: ["sensitive_read", "untrusted_content"],
+    });
+    expect(labelsOf("notes.get")).toMatchObject({ taints: ["sensitive_read"] });
+    expect(labelsOf("notes.delete")).toMatchObject({ taints: [] });
+    expect(labelsOf("mail.send")).toEqual({ ok: true, labels: ["external_send"], taints: [] });
+    const send = {
+      ...call(["portcullis:admin"], "mail.send"),
+      tool: { name: "mail.send", labels: ["external_send"] },
+    };
+    expect(
+      evaluate(compiled.value, { ...send, session: { labels: ["untrusted_content"] } }),
+    ).toMatchObject({
+      effect: "allow",
+    });
+    expect(
+      evaluate(compiled.value, {
+        ...send,
+        session: { labels: ["sensitive_read", "untrusted_content"] },
+      }),
+    ).toMatchObject({ effect: "deny", rule: "exfiltration-needs-a-human" });
   });
 });

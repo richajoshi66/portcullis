@@ -34,6 +34,16 @@ interface Context {
   readonly requestId: string;
   readonly started: number;
   readonly background: Background;
+  /** The caller's `Portcullis-Session` value, once read. */
+  session: string | null;
+}
+
+/** A conversation id the client chooses; it only splits one caller's calls into sessions. */
+const SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/** One session per token subject and conversation id (ids cannot hold the separator). */
+function sessionKey(principal: Principal, session: string | null): string {
+  return `${principal.subject}\n${session ?? ""}`;
 }
 
 export function resourceUri(publicUrl: URL, upstreamName: string): string {
@@ -105,6 +115,9 @@ interface Outcome {
   readonly reason: string | null;
   readonly policyVersion?: number | null;
   readonly rule?: string | null;
+  readonly labels?: readonly string[];
+  readonly sessionLabels?: readonly string[];
+  readonly taints?: readonly string[];
   readonly status: number;
 }
 
@@ -132,6 +145,10 @@ async function record(context: Context, outcome: Outcome): Promise<void> {
     reason: outcome.reason,
     policyVersion: outcome.policyVersion ?? null,
     rule: outcome.rule ?? null,
+    session: context.session,
+    labels: outcome.labels ?? [],
+    sessionLabels: outcome.sessionLabels ?? [],
+    taints: outcome.taints ?? [],
     status: outcome.status,
     latencyMs: Math.max(0, deps.clock() - context.started),
   };
@@ -209,6 +226,7 @@ export async function handleMcp(
     requestId: requestIdFor(request.headers.get("x-request-id"), deps.newId),
     started: deps.clock(),
     background,
+    session: null,
   };
 
   let principal: Principal;
@@ -272,6 +290,17 @@ export async function handleMcp(
     );
   }
 
+  const session = request.headers.get("portcullis-session");
+  if (session !== null && !SESSION_ID.test(session)) {
+    return reject(context, principal, null, {
+      status: 400,
+      code: ErrorCode.InvalidRequest,
+      message: "Portcullis-Session must be 1 to 128 letters, digits, '.', '_', ':' or '-'",
+      id: null,
+    });
+  }
+  context.session = session;
+
   const contentType = request.headers.get("content-type") ?? "";
   if (!/^application\/json\s*(;|$)/i.test(contentType)) {
     return reject(context, principal, null, {
@@ -309,9 +338,10 @@ export async function handleMcp(
   const call = named.call;
   const tool =
     call?.method === "tools/call" ? { name: call.target, arguments: call.arguments } : null;
-  let policy: { policyVersion: number; rule: string | null } | null = null;
+  let policy: Pass["policy"] = null;
   if (call !== null) {
-    const outcome = await decide(gate, principal, upstreamName, call);
+    const key = sessionKey(principal, session);
+    const outcome = await decide(gate, principal, upstreamName, call, key);
     if (!outcome.pass) {
       audit(context, {
         principal,
@@ -321,11 +351,20 @@ export async function handleMcp(
         reason: outcome.reason,
         policyVersion: outcome.policyVersion,
         rule: outcome.rule,
+        labels: outcome.labels,
+        sessionLabels: outcome.sessionLabels,
         status: refusalStatus(call.method, outcome),
       });
       return refusal(context, message, call.method, outcome);
     }
-    policy = { policyVersion: outcome.policyVersion, rule: outcome.rule };
+    policy = {
+      policyVersion: outcome.policyVersion,
+      rule: outcome.rule,
+      labels: outcome.labels,
+      sessionLabels: outcome.sessionLabels,
+      taints: outcome.taints,
+      sessionKey: key,
+    };
   }
   return forwardAndAudit(context, {
     upstream,
@@ -398,13 +437,28 @@ interface Pass {
   /** For body-less 2025-era GET and DELETE: what the request was. */
   readonly httpKind: string | undefined;
   readonly body: string | null;
-  /** The policy version and rule that let a named call through. */
-  readonly policy?: { readonly policyVersion: number; readonly rule: string | null } | null;
+  /** How a named call was let through, and what its answer adds to the session. */
+  readonly policy?: {
+    readonly policyVersion: number;
+    readonly rule: string | null;
+    readonly labels: readonly string[];
+    readonly sessionLabels: readonly string[];
+    readonly taints: readonly string[];
+    readonly sessionKey: string;
+  } | null;
 }
 
 async function forwardAndAudit(context: Context, pass: Pass): Promise<Response> {
   const { upstream, request, principal, message, tool, httpKind, body } = pass;
-  const decided = pass.policy ?? {};
+  const decided =
+    pass.policy === undefined || pass.policy === null
+      ? {}
+      : {
+          policyVersion: pass.policy.policyVersion,
+          rule: pass.policy.rule,
+          labels: pass.policy.labels,
+          sessionLabels: pass.policy.sessionLabels,
+        };
   const method = request.method === "GET" ? "GET" : request.method === "DELETE" ? "DELETE" : "POST";
   let response: Response;
   try {
@@ -428,6 +482,38 @@ async function forwardAndAudit(context: Context, pass: Pass): Promise<Response> 
     });
     return upstreamUnreachable(context, error);
   }
+  // Taint before deliver: the answer's taints are stored before any of it reaches the agent, so
+  // every call the answer could inspire is decided with them in force.
+  const taints = pass.policy?.taints ?? [];
+  if (pass.policy && taints.length > 0) {
+    try {
+      await context.gate.sessions.taint(pass.policy.sessionKey, taints, context.gate.sessionIdleMs);
+    } catch (error) {
+      await response.body?.cancel();
+      log("error", "session labels not stored; answer withheld", {
+        requestId: context.requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      audit(context, {
+        principal,
+        message,
+        tool,
+        decision: "allow",
+        reason: "taint-failed",
+        ...decided,
+        status: 502,
+      });
+      return jsonRpcError(
+        {
+          status: 502,
+          code: ErrorCode.InternalError,
+          message: "The answer was withheld: its labels could not be recorded",
+          id: message?.kind === "request" ? message.id : null,
+        },
+        context.requestId,
+      );
+    }
+  }
   if (message?.kind === "request" && message.method === "tools/list" && response.status === 200) {
     response = await learnTools(context, message.id, response);
   }
@@ -438,6 +524,7 @@ async function forwardAndAudit(context: Context, pass: Pass): Promise<Response> 
     decision: "allow",
     reason: null,
     ...decided,
+    taints,
     status: response.status,
     ...(httpKind === undefined ? {} : { httpKind }),
   });

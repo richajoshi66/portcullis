@@ -50,6 +50,10 @@ function events(n: number): CallEvent[] {
     reason: null,
     policyVersion: null,
     rule: null,
+    session: null,
+    labels: [],
+    sessionLabels: [],
+    taints: [],
     status: 200,
     latencyMs: 1,
   }));

@@ -49,7 +49,7 @@ What Portcullis defends against as of milestone 2, how, and what it does not def
 | An agent floods a tool | `rate_limit` rules count per bucket in a Durable Object, consistent across isolates | `bucket.test.ts` (property test), `adapters.test.ts`, `integration/policy.test.ts` |
 | Policy changes nobody can account for | Each change is an audit record: who, which version, the SHA-256 of its text; each call names the version and rule | `control.test.ts` |
 | Billion-laughs YAML in a policy | YAML aliases are refused; policies are capped at 64 KiB | `policy.test.ts` |
-| Script injected through a tool or caller name shown in the dashboard | React escapes every value it renders; the page's Content Security Policy allows scripts and connections only from its own origin | `app.test.tsx` renders names as text; `index.html` |
+| Script injected through a tool or caller name, call arguments or a tool definition shown in the dashboard | React escapes every value it renders; the page's Content Security Policy allows scripts and connections only from its own origin | `app.test.tsx` and `views.test.tsx` render them as text; `index.html` |
 | A misconfigured deployment running open | Config refuses to load and every request gets 503; `APP_ENV` defaults to production | `config.test.ts`, `worker.test.ts` |
 
 ## Not defended yet

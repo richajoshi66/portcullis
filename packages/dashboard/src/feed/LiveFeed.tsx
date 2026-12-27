@@ -7,6 +7,7 @@ import type { Fetcher } from "./useLiveCalls.ts";
 
 interface Props {
   readonly token: string;
+  /** Called when the gateway refuses the token. */
   readonly onSignOut: (message?: string) => void;
   readonly fetcher?: Fetcher;
   readonly intervalMs?: number;
@@ -33,9 +34,9 @@ export function LiveFeed({ token, onSignOut, fetcher, intervalMs }: Props) {
 
   return (
     <>
-      <header className="bar">
-        <h1>Portcullis</h1>
-        <div className="bar-actions">
+      <main>
+        <div className="feed-head">
+          <h2>Live feed</h2>
           <button
             type="button"
             aria-pressed={paused}
@@ -45,17 +46,7 @@ export function LiveFeed({ token, onSignOut, fetcher, intervalMs }: Props) {
           >
             {paused ? "Resume" : "Pause"}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              onSignOut();
-            }}
-          >
-            Sign out
-          </button>
         </div>
-      </header>
-      <main>
         <form className="filters" onSubmit={apply} aria-label="Filter calls">
           <div>
             <label htmlFor={ids.decision}>Decision</label>

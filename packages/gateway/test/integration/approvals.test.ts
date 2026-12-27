@@ -227,7 +227,9 @@ describe("approvals", () => {
     await send();
     const [request] = await pending(deps);
     const path = `/api/approvals/${String(request?.id)}`;
-    expect((await admin(deps, "POST", path, { decision: "approve" }, "agent-1")).status).toBe(403);
+    const own = await admin(deps, "POST", path, { decision: "approve" }, "agent-1");
+    expect(own.status).toBe(403);
+    expect(await own.json()).toMatchObject({ error: { code: "own_call" } });
     expect((await admin(deps, "POST", path, { decision: "maybe" })).status).toBe(400);
     expect((await admin(deps, "POST", path, { decision: "deny", note: 5 })).status).toBe(400);
     expect(

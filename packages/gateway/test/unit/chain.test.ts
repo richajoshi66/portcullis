@@ -72,8 +72,15 @@ describe("the audit chain", () => {
               payload: canonicalJson({ ...JSON.parse(target.payload), n: -salt }),
             };
           } else {
-            tampered[index] = { ...target, [field]: (salt % 16).toString(16).repeat(64) };
+            // A repeated hex digit, never the original value: record 1's prevHash is the
+            // genesis hash, 64 zeros, which salt % 16 === 0 would reproduce unchanged.
+            const digit = salt % 16;
+            const replace = (d: number) => d.toString(16).repeat(64);
+            const value =
+              replace(digit) === target[field] ? replace((digit + 1) % 16) : replace(digit);
+            tampered[index] = { ...target, [field]: value };
           }
+          expect(tampered[index]).not.toEqual(target);
           const report = await verifyChain(tampered);
           expect(report.ok).toBe(false);
           expect(report.firstBreak?.seq).toBeLessThanOrEqual(

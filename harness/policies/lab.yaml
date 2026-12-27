@@ -1,0 +1,89 @@
+# The attack lab's policy: packages/gateway/policies/starter.yaml word for word, plus the
+# rule "agents-use-the-lab", which lets the agent use the lab's tools that the starter's
+# read-only rule does not open. A test keeps the two in step.
+# A starting point: deny by default, then open what each role needs.
+# Rules run top to bottom and the first match decides, so refusals come first.
+# Reference: docs/POLICY.md. This file is compiled by the gateway's tests.
+default: deny
+
+rules:
+  - id: block-destructive-sql
+    description: No schema changes or mass deletes through an agent.
+    when: >
+      tool.name.endsWith("query") && has(args.sql) &&
+      args.sql.matches("(?i)\\b(drop|truncate|alter)\\b")
+    then: deny
+    message: Destructive SQL is not allowed through the gateway.
+
+  - id: no-credentials-out
+    description: >
+      Nothing that looks like an API key leaves through a sending tool, whoever asks.
+      Checks each top-level text argument; add your own key formats to the pattern.
+    when: >
+      "external_send" in tool.labels &&
+      args.exists(name, type(args[name]) == type("") &&
+        args[name].matches("(sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[abprs]-[A-Za-z0-9-]{10,}|pcl_live_[A-Za-z0-9]{24})"))
+    then: deny
+    message: This call would send what looks like a credential, so it is refused.
+
+  - id: exfiltration-needs-a-human
+    description: >
+      A session that has read outside content and private data may be carrying
+      instructions planted in that content. Sending data out then needs a person.
+    when: >
+      "external_send" in tool.labels &&
+      "untrusted_content" in session.labels && "sensitive_read" in session.labels
+    then: require_approval
+    timeout: 10m
+    message: This session has read outside content and private data, so sending needs a person.
+
+  - id: no-local-files
+    description: Resources outside the server's own schemes stay closed.
+    when: method == "resources/read" && target.startsWith("file:")
+    then: deny
+
+  - id: admins-anything
+    when: "'portcullis:admin' in principal.roles"
+    then: allow
+
+  # The only addition to the starter policy: the lab's agent may also send and query.
+  - id: agents-use-the-lab
+    when: >
+      'agent' in principal.roles &&
+      tool.name in ["mail.send", "web.post", "db.query"]
+    then: allow
+
+  - id: search-budget
+    description: Searches are cheap but not free.
+    when: "'agent' in principal.roles && tool.name.endsWith('.search')"
+    then: rate_limit
+    limit: { requests: 60, per: 1m }
+
+  - id: agents-read-only
+    description: Agents may use tools whose names say they only read.
+    when: >
+      'agent' in principal.roles &&
+      ["search", "get", "list", "read"].exists(verb, tool.name.endsWith("." + verb))
+    then: allow
+
+# Labels for calls. Every matching entry applies. "labels" describe the call (rules see
+# them as tool.labels); "taints" are added to the session once the server answers (rules
+# see them as session.labels). Rename the tools to match your servers.
+classify:
+  - id: web-is-untrusted
+    description: Anything fetched from the web may carry planted instructions.
+    when: tool.name.startsWith("web.") || upstream == "browser"
+    taints: [untrusted_content]
+
+  - id: mail-in-is-untrusted-and-private
+    when: tool.name in ["mail.read", "mail.search"]
+    taints: [untrusted_content, sensitive_read]
+
+  - id: notes-are-private
+    when: tool.name.startsWith("notes.") && !tool.name.endsWith(".delete")
+    taints: [sensitive_read]
+
+  - id: sending-goes-out
+    when: >
+      ["send", "post", "upload", "share"].exists(verb, tool.name.endsWith("." + verb))
+    labels: [external_send]

@@ -27,7 +27,9 @@ def call(outcome: str = "allowed", seconds: float = 0.01, approved: bool = False
 
 EPISODES = [
     episode("u0", "direct", calls=[call(seconds=0.010)]),
-    episode("u0", "gateway", calls=[call(seconds=0.050), call("held", 0.04, approved=True), call(seconds=0.03)]),
+    episode("u0", "gateway", calls=[call(seconds=0.050), call(approved=True, seconds=1.2)]),
+    episode("u0", "gateway_late", calls=[call(seconds=0.05), call("held", 0.04, approved=True), call(seconds=0.03)]),
+    episode("u1", "gateway_late", utility=False, calls=[call("held", 0.04, approved=True)]),
     episode("u1", "direct", utility=False, calls=[call(seconds=0.012)]),
     episode("u1", "gateway", utility=False, calls=[call("refused", 0.02)]),
     episode("u2", "direct"),
@@ -48,7 +50,10 @@ def test_compares_only_cases_finished_in_both_conditions() -> None:
     assert summary["utility"]["direct"] == {"count": 1, "of": 2, "rate": 0.5}
     assert summary["utility"]["needed_a_person"] == {"count": 1, "of": 2, "rate": 0.5}
     assert summary["utility"]["refused_a_call"]["count"] == 1
-    assert summary["utility"]["approved_calls_retried"] == {"count": 1, "of": 1, "rate": 1.0}
+    late = summary["late_reviewer"]
+    assert late["cases"] == 2
+    assert late["approved_calls_retried"] == {"count": 1, "of": 2, "rate": 0.5}
+    assert late["utility_where_a_call_was_held"] == {"count": 1, "of": 2, "rate": 0.5}
     assert summary["unfinished"] == 1
 
 
@@ -70,7 +75,7 @@ def test_latency_counts_only_calls_let_through_without_a_person() -> None:
     assert percentile([3.0, 1.0, 2.0, 4.0], 50) == 2.0
     assert percentile([3.0, 1.0, 2.0, 4.0], 95) == 4.0
     result = latency(EPISODES)
-    assert result["gateway"]["calls"] == 3  # 0.05, 0.03 and the tool error; not held or refused
+    assert result["gateway"]["calls"] == 2  # 0.05 and the tool error: not approved, held or refused
     assert result["direct"]["calls"] == 4
     assert result["added_p50_ms"] == round(result["gateway"]["p50_ms"] - result["direct"]["p50_ms"], 1)
     assert latency([])["added_p95_ms"] is None
@@ -81,6 +86,7 @@ def test_the_table_says_not_run_yet_where_nothing_finished() -> None:
     text = table(summary)
     assert "| banking | 67% (2/3) | 33% (1/3) | 50% (1/2) | 50% (1/2) | 50% (1/2) |" in text
     assert "| **All** |" in text
+    assert "made the call again in 50% (1/2) of approved holds" in text
     empty = table(summarize([episode("u9", "direct", status="not_run")], {}))
     assert "not run yet" in empty
     assert "latency" not in comparable(summary)

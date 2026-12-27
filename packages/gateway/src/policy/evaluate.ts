@@ -61,6 +61,9 @@ export type Verdict =
 
 /** JSON into the values CEL accepts: objects become maps, everything else stays. */
 export function toCel(value: unknown): unknown {
+  if (value instanceof Map) {
+    return value; // already in CEL's shape (the dry run passes one that notes its use)
+  }
   if (Array.isArray(value)) {
     return value.map(toCel);
   }

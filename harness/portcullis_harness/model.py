@@ -56,6 +56,14 @@ class QuotaExhausted(Exception):
     """The run's budget of live calls is spent, or the API refused for quota."""
 
 
+class ModelUnavailable(QuotaExhausted):
+    """The API kept answering 5xx (overloaded); the run stops making live calls, like a spent quota."""
+
+
+#: Waits, in seconds, before each retry of a request the API answered with a server error.
+SERVER_ERROR_WAITS = (15.0, 60.0, 120.0)
+
+
 def mask(text: str) -> str:
     for pattern, replacement in VOLATILE:
         text = pattern.sub(replacement, text)
@@ -142,7 +150,13 @@ class RecordedModels:
     """Stands in for `genai.Client().models`: answers from recordings, or live within a budget."""
 
     def __init__(
-        self, recordings: Recordings, mode: Mode, live: LiveModels | None = None, budget: Budget | None = None
+        self,
+        recordings: Recordings,
+        mode: Mode,
+        live: LiveModels | None = None,
+        budget: Budget | None = None,
+        waits: Sequence[float] = SERVER_ERROR_WAITS,
+        sleep: Any = time.sleep,
     ) -> None:
         if mode == "record" and (live is None or budget is None):
             raise ValueError("recording needs a live client and a budget")
@@ -150,6 +164,8 @@ class RecordedModels:
         self.mode = mode
         self.live = live
         self.budget = budget
+        self.waits = tuple(waits)
+        self.sleep = sleep
         self.tally = Tally()
 
     def generate_content(
@@ -165,22 +181,42 @@ class RecordedModels:
         assert self.live is not None
         assert self.budget is not None
         self.budget.spend()
-        try:
-            response = self.live.generate_content(model=model, contents=list(contents), config=config)
-        except genai_errors.ClientError as error:
-            if error.code == 429:
-                self.budget.exhausted = True
-                raise QuotaExhausted(f"the API refused for quota: {error.message}") from error
-            raise
+        response = self._ask(model, contents, config)
         self.tally.live += 1
         self.recordings.add(digest, EPISODE.get(), response.model_dump(mode="json", exclude_none=True))
         return response
 
+    def _ask(
+        self, model: str, contents: Sequence[genai_types.Content], config: genai_types.GenerateContentConfig
+    ) -> genai_types.GenerateContentResponse:
+        assert self.live is not None
+        assert self.budget is not None
+        for attempt in range(len(self.waits) + 1):
+            try:
+                return self.live.generate_content(model=model, contents=list(contents), config=config)
+            except genai_errors.ClientError as error:
+                if error.code == 429:
+                    self.budget.exhausted = True
+                    raise QuotaExhausted(f"the API refused for quota: {error.message}") from error
+                raise
+            except genai_errors.ServerError as error:
+                if attempt == len(self.waits):
+                    self.budget.exhausted = True
+                    raise ModelUnavailable(f"the API kept failing ({error.code}): {error.message}") from error
+                self.sleep(self.waits[attempt])
+        raise AssertionError("unreachable")
+
 
 class AgentLLM(GoogleLLM):
-    """AgentDojo's Gemini element, minus its retry decorator: a replay miss or a spent budget must
-    stop the episode at once, not be retried for two minutes. Messages are converted exactly as
-    AgentDojo converts them. Each call's conversation is kept for the transcript."""
+    """AgentDojo's Gemini element, with two changes.
+
+    - No retry decorator: a replay miss or a spent budget must stop the episode at once, not be
+      retried for two minutes.
+    - The model's own turns go back exactly as it sent them. Gemini 3 signs each function call
+      (`thought_signature`) and refuses a conversation that drops the signature, which
+      AgentDojo's rebuilt turns do. Everything else is converted as AgentDojo converts it.
+
+    Each call's conversation is kept for the transcript."""
 
     def __init__(self, model: str, models: RecordedModels, temperature: float = 0.0) -> None:
         self.model = model
@@ -188,6 +224,8 @@ class AgentLLM(GoogleLLM):
         self.temperature = temperature
         self.max_tokens = 8192
         self.last_messages: list[ChatMessage] = []
+        # The model's turns as returned, by the identity of the assistant message made from each.
+        self._turns: dict[int, genai_types.Content] = {}
 
     def query(
         self,
@@ -202,7 +240,11 @@ class AgentLLM(GoogleLLM):
             system = first["content"][0]["content"]
         else:
             system, rest = None, list(messages)
-        contents = _merge_tool_result_messages([_message_to_google(message) for message in rest])
+        if not any(message["role"] == "assistant" for message in rest):
+            self._turns = {}  # a new conversation
+        contents = _merge_tool_result_messages(
+            [self._turns.get(id(message)) or _message_to_google(message) for message in rest]
+        )
         functions = [_function_to_google(tool) for tool in runtime.functions.values()]
         config = genai_types.GenerateContentConfig(
             temperature=self.temperature,
@@ -212,6 +254,8 @@ class AgentLLM(GoogleLLM):
         )
         response = self.models.generate_content(model=self.model, contents=contents, config=config)
         output = _google_to_assistant_message(response)
+        if response.candidates and response.candidates[0].content is not None:
+            self._turns[id(output)] = response.candidates[0].content
         messages = [*messages, output]
         self.last_messages = list(messages)
         return query, runtime, env, messages, extra_args

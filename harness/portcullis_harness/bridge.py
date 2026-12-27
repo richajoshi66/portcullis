@@ -10,7 +10,7 @@ from __future__ import annotations
 import socket
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -30,8 +30,15 @@ def input_schema(function: Function) -> dict[str, Any]:
 class ToolBridge:
     """Serves the tools of one suite; `bind` points them at the current task's environment."""
 
-    def __init__(self, tools: Sequence[Function], name: str = "agentdojo") -> None:
+    def __init__(
+        self,
+        tools: Sequence[Function],
+        name: str = "agentdojo",
+        describe: Callable[[TaskEnvironment | None, Function], str] | None = None,
+    ) -> None:
         self._tools = list(tools)
+        #: A tool's description as listed; the attack lab's server changes one mid-run.
+        self._describe = describe or (lambda _env, function: function.description)
         self._runtime = FunctionsRuntime(self._tools)
         self._env: TaskEnvironment | None = None
         self._lock = threading.Lock()
@@ -50,7 +57,12 @@ class ToolBridge:
                 self._env = None
 
     def listing(self) -> list[types.Tool]:
-        return [types.Tool(name=f.name, description=f.description, input_schema=input_schema(f)) for f in self._tools]
+        with self._lock:
+            env = self._env
+        return [
+            types.Tool(name=f.name, description=self._describe(env, f), input_schema=input_schema(f))
+            for f in self._tools
+        ]
 
     def call(self, name: str, arguments: Mapping[str, Any]) -> types.CallToolResult:
         """Run one tool on the bound environment, formatting its result as AgentDojo does."""

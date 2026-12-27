@@ -1,6 +1,6 @@
 # Threat model
 
-What Portcullis defends against as of milestone 2, how, and what it does not defend against yet. Each defence names the test that shows it; a defence without one is listed as a gap.
+What Portcullis defends against as of version 0.1.0, how, and what it does not defend against yet. Each defence names the test that shows it; a defence without one is listed as a gap.
 
 ## Assets
 
@@ -45,6 +45,7 @@ What Portcullis defends against as of milestone 2, how, and what it does not def
 | A steered agent completes a dangerous call while nobody is watching | `require_approval` holds it until a person approves; the exfiltration rule in the starter policy asks rather than refuses | `approvals.test.ts` (official SDK client, both eras), `starter-policy.test.ts` |
 | One approval reused for other calls: another recipient, another session, or the same call twice | A grant is bound to a fingerprint of session, server, method, target and arguments, and is used once, atomically | `approvals.test.ts`, `adapters.test.ts` (concurrent uses) |
 | Two reviewers decide at once, or a caller approves its own call | Exactly one decision on a pending request succeeds; the caller cannot decide its own request | `adapters.test.ts` (concurrent decisions), `approvals.test.ts` |
+| A steered agent sends a credential out: an API key pasted into a message, a post or an upload | The starter policy's `no-credentials-out` rule refuses a sending tool's call when a top-level text argument looks like a key, before the exfiltration rule would ask anyone | `starter-policy.test.ts`; the attack lab's credential card through the gateway (`test_end_to_end.py`) |
 | A model repeats a denied call until someone gives in | A denial stands for the rule's timeout without asking again | `approvals.test.ts` |
 | An agent floods a tool | `rate_limit` rules count per bucket in a Durable Object, consistent across isolates | `bucket.test.ts` (property test), `adapters.test.ts`, `integration/policy.test.ts` |
 | Policy changes nobody can account for | Each change is an audit record: who, which version, the SHA-256 of its text; each call names the version and rule | `control.test.ts` |
@@ -54,7 +55,7 @@ What Portcullis defends against as of milestone 2, how, and what it does not def
 
 ## Not defended yet
 
-These are known, deliberate gaps as of milestone 2.
+These are known, deliberate gaps as of version 0.1.0.
 
 | Gap | Why it is open | Planned |
 |---|---|---|
@@ -62,7 +63,8 @@ These are known, deliberate gaps as of milestone 2.
 | **Trust on first use.** The first definition seen is pinned, so a server hostile from the start gets its tools pinned | Approving every new tool would leave a fresh deployment with nothing usable | An option to quarantine new tools too |
 | **A quarantine reaches other isolates within `CACHE_SECONDS`**; until then they may still allow calls to the tool (with its pinned schema) | Reading the catalog on every call costs latency | The isolate that saw the change acts at once; lower the setting |
 | **Schema `pattern`s from the upstream run as JavaScript regular expressions** on caller arguments, so a hostile server can make validation slow | The Workers-compatible validator uses JavaScript `RegExp` | The Workers CPU limit ends the request; an RE2 validator would close it |
-| **A policy is only as good as its order.** A broad `allow` above a `deny` wins | First match is the chosen semantics | The starter policy; the dry run (milestone 5) |
+| **A policy is only as good as its order.** A broad `allow` above a `deny` wins | First match is the chosen semantics | The starter policy; `portcullis policy dry-run` shows what a change does to recorded traffic, except where a rule reads argument values |
+| **The credential rule knows formats, not secrets.** It checks top-level text arguments against a list of key formats; a nested value, an unlisted format or an encoded key passes | Pattern matching in the policy, no scanner | Add your own formats to the pattern; a secrets detector in the gateway later |
 | **Labels are only as good as `classify`.** A tool the operator did not classify brings in no taints and sends out unlabelled | Labels come from the operator, not from content | The starter policy's examples; the harness measures what is missed (milestone 4) |
 | **A client can start a fresh session** by changing `Portcullis-Session`, shedding its labels | Labels defend against a steered model; clients set the header in code, outside the model's reach | A per-subject view of labels if hostile clients matter |
 | **Over-tainting.** Long sessions gather labels, and the exfiltration rule then holds legitimate sends | Labels only grow until the session goes idle | The harness reports the approval burden (milestone 4) |

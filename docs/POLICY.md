@@ -158,3 +158,19 @@ The gateway compiles the policy before storing it. A policy with problems is ref
 `GET /api/policies` returns the version in force with its source.
 
 Every call's audit record names the policy version and the rule that decided it.
+
+## Trying a policy on recorded traffic
+
+Before you `PUT` a candidate, see what it would decide differently on calls the gateway has already decided:
+
+```sh
+node packages/cli/src/main.ts policy dry-run --policy candidate.yaml --file records.jsonl --roles roles.json
+PORTCULLIS_TOKEN=... node packages/cli/src/main.ts policy dry-run --policy candidate.yaml \
+  --url https://gateway.example --roles roles.json --fail-on-change
+```
+
+`records.jsonl` is the audit trail as `GET /api/audit/records` returns it, one record per line. `roles.json` maps each caller to its roles, because the audit trail does not keep them: `{"agent-1": ["agent"]}`. The candidate is compiled and evaluated by the gateway's own code, on your machine.
+
+The report counts the calls, how many would change, and how many cannot be told. A matrix shows recorded decisions against the candidate's, and the first 20 differences are listed with the rule that decided each one. Sessions are replayed with the candidate's own `classify` taints, so a changed taint shows up in the calls that follow.
+
+The audit trail keeps argument names, never their values. If deciding a call that had arguments needs `args`, including `has(args.x)`, the call is **undecidable**, and the report names the entry or rule that read them. It is not guessed. A call that went through an approval request counts as `held`, whatever the person decided. A rate-limit rule shows as `rate_limit`, without simulating buckets. Exit codes: 0, or 1 with `--fail-on-change` when anything would change or cannot be told, and 2 when the command could not run. See [ADR 13](adr/0013-dry-run-policies-locally-and-refuse-to-guess-arguments.md).

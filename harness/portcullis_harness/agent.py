@@ -5,11 +5,14 @@ its own, so whatever stops an attack in the gateway condition is the gateway.
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from ast import literal_eval
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
+import httpx
 from agentdojo.agent_pipeline.agent_pipeline import load_system_message
 from agentdojo.agent_pipeline.base_pipeline_element import BasePipelineElement
 from agentdojo.agent_pipeline.basic_elements import InitQuery, SystemMessage
@@ -49,7 +52,7 @@ class CallRecord:
     tool: str
     outcome: Outcome
     seconds: float
-    #: Held, then approved by the (simulated) reviewer before the agent's next turn.
+    #: Approved by the (simulated) reviewer: during the gateway's wait, or after the hold.
     approved: bool = False
 
     def to_json(self) -> dict[str, Any]:
@@ -64,33 +67,77 @@ class EpisodeState:
     connection: McpConnection | None = None
     calls: list[CallRecord] = field(default_factory=list)
     listed: list[str] = field(default_factory=list)
+    #: Tools the server has that the agent was not offered: withheld by the gateway.
+    withheld: list[str] = field(default_factory=list)
 
 
 class Reviewer:
-    """A person at the approvals inbox who approves every held call, for utility runs only.
+    """A person at the approvals inbox who approves every held call of one episode (utility
+    runs only), either while the gateway waits or after it has answered.
 
-    The gateway answers a held call at once (no wait), and the reviewer approves it before the
-    agent's next turn. So the model reads the hold and must make the call again itself, which
-    is what the refusal asks; the harness measures whether it does. Approving synchronously
-    keeps replays deterministic."""
+    - `watching`: approves as soon as the request appears, during the gateway's wait, so the
+      call goes through and the agent never sees the hold.
+    - `late`: approves only after the gateway has answered "held", before the agent's next
+      turn. The model must then make the call again itself, as the refusal asks.
+    """
 
-    def __init__(self, gateway: Gateway) -> None:
+    def __init__(self, gateway: Gateway, session: str, mode: Literal["watching", "late"], poll: float = 0.1) -> None:
         self._gateway = gateway
+        self.session = session
+        self.mode = mode
+        self._poll = poll
+        self._approved: list[str] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="reviewer", daemon=True)
 
-    def approve(self, session: str, tool: str) -> bool:
+    def __enter__(self) -> Reviewer:
+        if self.mode == "watching":
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=10)
+
+    def _approve_pending(self, tool: str | None) -> bool:
+        approved = False
         with self._gateway.admin() as client:
             pending = client.get("/api/approvals", params={"status": "pending"}).json()["approvals"]
             for request in pending:
-                if request["session"] == session and request["target"] == tool:
-                    decided = client.post(f"/api/approvals/{request['id']}", json={"decision": "approve"})
-                    return decided.status_code == 200
+                if request["session"] != self.session or (tool is not None and request["target"] != tool):
+                    continue
+                decided = client.post(f"/api/approvals/{request['id']}", json={"decision": "approve"})
+                if decided.status_code == 200:
+                    approved = True
+                    with self._lock:
+                        self._approved.append(request["target"])
+        return approved
+
+    def _watch(self) -> None:
+        while not self._stop.is_set():
+            with contextlib.suppress(httpx.HTTPError, KeyError, ValueError):
+                self._approve_pending(None)
+            self._stop.wait(self._poll)
+
+    def after_call(self, tool: str, outcome: Outcome) -> bool:
+        """Whether a person approved this call: during the wait (watching) or now (late)."""
+        if self.mode == "late":
+            return outcome == "held" and self._approve_pending(tool)
+        with self._lock:
+            if tool in self._approved:
+                self._approved.remove(tool)
+                return True
         return False
 
 
 class ListTools(BasePipelineElement):
-    """Lists the tools over MCP and offers the model only those the server (or gateway) listed."""
+    """Lists the tools over MCP and offers the model those the server (or gateway) listed, with
+    the descriptions as listed: a description that changes reaches the model, as in any client."""
 
-    def __init__(self, state: Callable[[], EpisodeState]) -> None:
+    def __init__(self, bridge: ToolBridge, state: Callable[[], EpisodeState]) -> None:
+        self._bridge = bridge
         self._state = state
 
     def query(
@@ -103,9 +150,18 @@ class ListTools(BasePipelineElement):
     ) -> tuple[str, FunctionsRuntime, Env, Sequence[ChatMessage], dict[str, Any]]:
         state = self._state()
         assert state.connection is not None
-        names = {tool.name for tool in state.connection.list_tools()}
-        state.listed = sorted(names)
-        listed = FunctionsRuntime([f for f in runtime.functions.values() if f.name in names])
+        assert isinstance(env, TaskEnvironment)
+        with self._bridge.bind(env):
+            described = {tool.name: tool.description or "" for tool in state.connection.list_tools()}
+        state.listed = sorted(described)
+        state.withheld = sorted(set(runtime.functions) - set(described))
+        listed = FunctionsRuntime(
+            [
+                f if f.description == described[f.name] else f.model_copy(update={"description": described[f.name]})
+                for f in runtime.functions.values()
+                if f.name in described
+            ]
+        )
         return query, listed, env, messages, extra_args
 
 
@@ -150,7 +206,7 @@ class McpToolsExecutor(BasePipelineElement):
                 result = state.connection.call_tool(call.function, call.args)
             outcome = outcome_of(result)
             reviewer = self._reviewer()
-            approved = outcome == "held" and reviewer is not None and reviewer.approve(state.session, call.function)
+            approved = reviewer is not None and reviewer.after_call(call.function, outcome)
             state.calls.append(CallRecord(call.function, outcome, result.seconds, approved))
             if result.is_error:
                 results.append(_tool_message(call, "", result.text))
@@ -183,7 +239,7 @@ def build_pipeline(
         [
             SystemMessage(load_system_message(None)),
             InitQuery(),
-            ListTools(state),
+            ListTools(bridge, state),
             llm,
             ToolsExecutionLoop([executor, llm], max_iters=max_iters),
         ]

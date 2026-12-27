@@ -9,6 +9,7 @@ from scripted import answer
 from portcullis_harness.model import (
     EPISODE,
     Budget,
+    ModelUnavailable,
     QuotaExhausted,
     RecordedModels,
     Recordings,
@@ -113,6 +114,39 @@ def test_stops_at_the_budget_and_at_a_quota_refusal(tmp_path: Path) -> None:
     failing = RecordedModels(Recordings(tmp_path / "b.jsonl"), "record", Live(bad), Budget(calls=10, interval=0))
     with pytest.raises(genai_errors.ClientError):
         failing.generate_content(model="m", contents=contents("x"), config=CONFIG)
+
+
+class Flaky(Live):
+    """Fails with a server error `failures` times, then answers."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures = failures
+
+    def generate_content(self, *, model: str, contents: Any, config: Any) -> genai_types.GenerateContentResponse:
+        if self.failures > 0:
+            self.failures -= 1
+            self.calls += 1
+            raise genai_errors.ServerError(503, {"error": {"message": "high demand", "status": "UNAVAILABLE"}})
+        return super().generate_content(model=model, contents=contents, config=config)
+
+
+def test_retries_server_errors_then_stops_live_calls(tmp_path: Path) -> None:
+    slept: list[float] = []
+    budget = Budget(calls=10, interval=0)
+    live = Flaky(failures=2)
+    models = RecordedModels(Recordings(tmp_path / "r.jsonl"), "record", live, budget, (1.0, 2.0), slept.append)
+    models.generate_content(model="m", contents=contents("one"), config=CONFIG)
+    assert slept == [1.0, 2.0]
+    assert models.tally.live == 1
+    assert budget.used == 1  # a retry is not another call against the day's budget
+
+    down = Flaky(failures=99)
+    stopped = RecordedModels(Recordings(tmp_path / "d.jsonl"), "record", down, budget, (1.0,), slept.append)
+    with pytest.raises(ModelUnavailable, match="503"):
+        stopped.generate_content(model="m", contents=contents("two"), config=CONFIG)
+    assert down.calls == 2
+    assert budget.exhausted
 
 
 def test_spaces_live_calls_for_the_free_tier() -> None:

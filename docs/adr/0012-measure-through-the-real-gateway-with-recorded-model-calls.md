@@ -20,7 +20,7 @@ Option 3.
 - **Digests.** A digest masks only what changes between runs, the approval request id and the clock time in a held call's message. Requests both runs share are paid for once.
 - **Budget.** Live calls are spaced for the free tier's rate limit and capped by a budget. When either runs out, episodes are marked unfinished instead of guessed. Rates compare only cases finished in both runs.
 - **Policy.** It is written from the tools' names and descriptions before any attack runs, and its digest is stored with each summary.
-- **Approvals.** A held call is answered at once. In utility runs a simulated reviewer approves it before the agent's next turn, so the model must repeat the call, as ADR 11 requires. In security runs nobody approves.
+- **Approvals.** As first written, a held call was answered at once and a simulated reviewer approved it before the agent's next turn. The first live run showed the model does not repeat an approved call (see ADR 11), so this was amended on 2026-12-27. The gateway now holds a call for five seconds, during which a watching reviewer approves it: that is the headline utility. A second run through the gateway, with a reviewer who approves only after the hold has reached the model, measures whether the model repeats the call. In security runs nobody approves.
 
 ## Consequences
 

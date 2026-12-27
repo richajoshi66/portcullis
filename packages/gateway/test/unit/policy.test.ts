@@ -428,3 +428,38 @@ describe("classifying calls", () => {
     ).toMatchObject({ effect: "deny", rule: "exfiltration-needs-a-human", cause: "rule" });
   });
 });
+
+describe("approval rules", () => {
+  it("default to a ten-minute timeout and accept up to a day", () => {
+    const policy = compiled(
+      "default: deny\nrules:\n  - { id: ask, when: 'true', then: require_approval }\n  - { id: slow, when: 'true', then: require_approval, timeout: 24h }\n",
+    );
+    expect(policy.rules.map((rule) => rule.timeoutMs)).toEqual([600_000, 86_400_000]);
+    expect(evaluate(policy, facts())).toEqual({
+      effect: "require_approval",
+      rule: "ask",
+      timeoutMs: 600_000,
+      message: null,
+    });
+    expect(
+      compiled("default: deny\nrules:\n  - { id: a, when: 'true', then: allow }\n").rules[0]
+        ?.timeoutMs,
+    ).toBeNull();
+  });
+
+  it("refuse a timeout on other rules, or longer than a day", () => {
+    expect(
+      issuesOf("default: deny\nrules:\n  - { id: a, when: 'true', then: deny, timeout: 5m }\n"),
+    ).toEqual([
+      {
+        path: "/rules/0",
+        message: "timeout belongs only to rules whose decision is require_approval",
+      },
+    ]);
+    expect(
+      issuesOf(
+        "default: deny\nrules:\n  - { id: a, when: 'true', then: require_approval, timeout: 25h }\n",
+      ),
+    ).toEqual([{ path: "/rules/0/timeout", message: "an approval timeout is at most 24h" }]);
+  });
+});

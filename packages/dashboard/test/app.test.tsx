@@ -54,6 +54,7 @@ describe("the dashboard", () => {
   it("shows each call with its decision, rule and policy version", async () => {
     const { fetcher } = fakeGateway([
       [
+        call(3, { decision: "held", reason: "approval-pending", rule: "ask", tool: "mail.send" }),
         call(2, { decision: "deny", reason: "rule", rule: "no-deleting", tool: "notes.delete" }),
         call(1, { policyVersion: null, rule: null, latencyMs: 1500 }),
       ],
@@ -64,7 +65,9 @@ describe("the dashboard", () => {
     expect(within(denied).getByText("rule")).toBeInTheDocument();
     expect(within(denied).getByText("no-deleting")).toBeInTheDocument();
     expect(within(denied).getByText("v3")).toBeInTheDocument();
-    const allowed = screen.getAllByRole("row")[2]!;
+    const held = screen.getByText("mail.send").closest("tr")!;
+    expect(within(held).getByText("Held for approval")).toBeInTheDocument();
+    const allowed = screen.getAllByRole("row")[3]!;
     expect(within(allowed).getByText("Allowed")).toBeInTheDocument();
     expect(within(allowed).getByText("1.5 s")).toBeInTheDocument();
     expect(within(allowed).getAllByText("—")).toHaveLength(2);

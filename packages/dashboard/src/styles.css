@@ -14,6 +14,8 @@
   --limit-fg: #6b4300;
   --reject-bg: #ebe7f8;
   --reject-fg: #43308a;
+  --held-bg: #e1ecfb;
+  --held-fg: #1a4480;
   font-family:
     system-ui,
     -apple-system,
@@ -39,6 +41,8 @@
     --limit-fg: #ffe1a3;
     --reject-bg: #2f2654;
     --reject-fg: #d9d0ff;
+    --held-bg: #15345c;
+    --held-fg: #c8dcff;
   }
 }
 
@@ -190,6 +194,11 @@ th {
 .badge-reject {
   background: var(--reject-bg);
   color: var(--reject-fg);
+}
+
+.badge-held {
+  background: var(--held-bg);
+  color: var(--held-fg);
 }
 
 .reason {

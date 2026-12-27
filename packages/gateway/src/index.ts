@@ -12,6 +12,7 @@ import { ConfigError, loadConfig } from "./config.ts";
 import { problem } from "./core/http.ts";
 import { log } from "./core/log.ts";
 import type { Deps } from "./deps.ts";
+import { D1Approvals } from "./ports/cloudflare/d1-approvals.ts";
 import { D1AuditStore } from "./ports/cloudflare/d1-audit-store.ts";
 import { D1PolicyStore } from "./ports/cloudflare/d1-policy-store.ts";
 import { D1ToolCatalog } from "./ports/cloudflare/d1-tool-catalog.ts";
@@ -49,6 +50,8 @@ function depsFor(env: Env): Deps {
     catalog: new D1ToolCatalog(env.DB),
     rateLimit: durableRateLimiter(env.RATE_LIMITER),
     sessions: durableSessions(env.SESSIONS),
+    approvals: new D1Approvals(env.DB),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     clock: () => Date.now(),
     newId: () => crypto.randomUUID(),
   };

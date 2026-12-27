@@ -6,7 +6,7 @@ A policy gateway for agent tool calls over the Model Context Protocol (MCP), wit
 
 Agents reach tools through MCP servers. Point the agent at Portcullis instead, and every call is authenticated, checked, forwarded with the gateway's own credential, and written to an audit trail that shows whether anyone edited it.
 
-**Status: milestone 3 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, the dashboard's live feed, tool pinning and session labels are built. Approvals are next, and the harness comes after them, so no attack has been measured yet.
+**Status: milestone 3 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, the dashboard's live feed, tool pinning, session labels and approvals are built. The dashboard's approvals inbox and tool diff view are next, and the harness comes after, so no attack has been measured yet.
 
 | Headline metric | Result | How it is measured |
 |---|---|---|
@@ -26,6 +26,7 @@ Every line below is enforced by a test or check that runs in CI.
 - **Policies in CEL** decide every tool call, resource read and prompt: rules in order, first match wins, any evaluation error denies, and with no policy nothing is allowed ([POLICY.md](docs/POLICY.md), [ADR 5](docs/adr/0005-cel-policies-first-match-fail-closed.md)). A policy is compiled before it is stored, so a typo fails the save instead of a call, and every change is in the audit trail.
 - **Argument checks against each tool's schema**, learned from the tool lists agents actually receive. Calls to tools never listed are refused ([ADR 6](docs/adr/0006-learn-tools-from-what-the-agent-sees.md)).
 - **Session labels and the exfiltration rule.** The policy labels what each call is and what its answer brings into the session. A session that has read outside content and private data can be refused any call that sends data out, without reading the content. Labels are stored before the answer reaches the agent. Tested with the official SDK client in both protocol eras, plus a property test that a session never loses a label early ([ADR 10](docs/adr/0010-session-labels-taint-before-deliver.md)).
+- **Approvals.** A `require_approval` rule holds a call until a person approves it in the admin API. The approval grants that exact call (session, server, arguments) once, and a denial stands for the timeout. Of two reviewers deciding at once exactly one wins, and nobody can approve their own call. Works with any MCP client: the model is told to repeat the call once it is approved ([ADR 11](docs/adr/0011-approvals-as-single-use-grants.md)).
 - **Tool pinning.** Each tool's first definition is pinned by hash. If a server later changes it, for example by rewriting the description to instruct the model, the tool is quarantined: left out of the lists agents receive and refused until an administrator approves the new version. Tested with the official SDK client in both protocol eras ([ADR 9](docs/adr/0009-pin-tools-on-first-sight-and-withhold-changes.md)).
 - **Refusals the model can read.** A refused tool call comes back as a tool error naming the rule and what to do, tested with the official SDK client in both protocol eras.
 - **Rate limits** as token buckets in Durable Objects, consistent across every isolate; a property test shows no bucket admits more than its limit allows ([ADR 7](docs/adr/0007-rate-limits-in-durable-objects.md)).
@@ -68,7 +69,7 @@ With the Worker running, `pnpm --filter @portcullis/dashboard dev` serves the da
 |---|---|---|
 | 1 | Transparent proxy, authentication, audit chain, verification command | built |
 | 2 | Policy engine (CEL), argument schema validation, rate limits, live feed | built |
-| 3 | Session labels and the exfiltration rule, approvals with timeout, tool pinning | tool pinning and session labels built; approvals next |
+| 3 | Session labels and the exfiltration rule, approvals with timeout, tool pinning | built in the gateway; dashboard inbox and tool diff next |
 | 4 | Red-team harness on a public agent-security benchmark, first results table | planned |
 | 5 | Policy dry run against recorded traffic, attack lab, docs, release | planned |
 

@@ -1,6 +1,6 @@
 /**
  * Control plane, `/api/*`: read and replace the policy, list the tool catalog and approve
- * changed tools, read the calls feed, read and verify the audit chain. Callers need the admin role.
+ * changed tools, decide held calls, read the calls feed, read and verify the audit chain. Callers need the admin role.
  * Verification here is bounded per request (the Workers free plan allows 10 ms of CPU); the
  * command-line verifier pages through the whole chain on its own machine.
  */
@@ -8,7 +8,14 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 import { sha256Hex } from "../audit/chain.ts";
-import type { AuditEvent, Decision, PolicyEvent, ToolEvent } from "../audit/event.ts";
+import type {
+  ApprovalEvent,
+  AuditEvent,
+  Decision,
+  PolicyEvent,
+  ToolEvent,
+} from "../audit/event.ts";
+import type { ApprovalStatus } from "../ports/approvals.ts";
 import { verifyWindow } from "../audit/writer.ts";
 import { AuthError, type Principal } from "../auth/token.ts";
 import { problem, requestIdFor } from "../core/http.ts";
@@ -24,7 +31,7 @@ const POLICY_MEDIA = /^(application\/(x-)?yaml|text\/(x-)?yaml|text\/plain)\s*(;
 const MAX_RECORDS_PAGE = 500;
 const DEFAULT_CALLS_PAGE = 100;
 const MAX_CALLS_PAGE = 500;
-const DECISIONS: ReadonlySet<string> = new Set(["allow", "deny", "rate_limited", "reject"]);
+const DECISIONS: ReadonlySet<string> = new Set(["allow", "deny", "rate_limited", "reject", "held"]);
 const MAX_VERIFY_WINDOW = 1000;
 
 type Env = { Variables: { requestId: string; principal: Principal } };
@@ -40,6 +47,15 @@ function nonNegativeInt(value: string | undefined, fallback: number, max: number
 }
 
 const TOOL_STATUSES: ReadonlySet<string> = new Set(["active", "quarantined"]);
+const APPROVAL_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "approved",
+  "denied",
+  "used",
+  "expired",
+]);
+const MAX_APPROVALS_PAGE = 200;
+const MAX_NOTE = 500;
 const HASH = /^[0-9a-f]{64}$/;
 
 export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
@@ -174,7 +190,7 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
       return problem(
         400,
         "bad_request",
-        "decision must be allow, deny, rate_limited or reject",
+        "decision must be allow, deny, rate_limited, reject or held",
         requestId,
       );
     }
@@ -266,6 +282,101 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
       };
       await auditChange(event);
       return c.json({ tool });
+    },
+  );
+
+  api.get("/approvals", async (c) => {
+    const requestId = c.get("requestId");
+    const status = c.req.query("status") ?? "pending";
+    if (status !== "all" && !APPROVAL_STATUSES.has(status)) {
+      return problem(
+        400,
+        "bad_request",
+        "status must be pending, approved, denied, used, expired or all",
+        requestId,
+      );
+    }
+    const limit = nonNegativeInt(c.req.query("limit"), 50, MAX_APPROVALS_PAGE);
+    if (limit === null || limit === 0) {
+      return problem(400, "bad_request", "limit must be a positive integer", requestId);
+    }
+    const approvals = await deps.approvals.list(
+      status === "all" ? null : (status as ApprovalStatus),
+      new Date(deps.clock()).toISOString(),
+      limit,
+    );
+    return c.json({ approvals });
+  });
+
+  api.get("/approvals/:id", async (c) => {
+    const approval = await deps.approvals.get(c.req.param("id"));
+    if (approval === null) {
+      return problem(404, "not_found", "no such approval request", c.get("requestId"));
+    }
+    return c.json({ approval });
+  });
+
+  api.post(
+    "/approvals/:id",
+    bodyLimit({
+      maxSize: 2048,
+      onError: (c) =>
+        problem(413, "too_large", "the request body is too large", c.get("requestId") as string),
+    }),
+    async (c) => {
+      const requestId = c.get("requestId");
+      const id = c.req.param("id");
+      const body = (await c.req.json().catch(() => null)) as {
+        decision?: unknown;
+        note?: unknown;
+      } | null;
+      const decision =
+        body?.decision === "approve" ? "approved" : body?.decision === "deny" ? "denied" : null;
+      const note = body?.note;
+      if (
+        decision === null ||
+        (note !== undefined && (typeof note !== "string" || note.length > MAX_NOTE))
+      ) {
+        return problem(
+          400,
+          "bad_request",
+          `send {"decision": "approve" | "deny", "note"?: text of at most ${String(MAX_NOTE)} characters}`,
+          requestId,
+        );
+      }
+      const principal = c.get("principal").subject;
+      const existing = await deps.approvals.get(id);
+      if (existing === null) {
+        return problem(404, "not_found", "no such approval request", requestId);
+      }
+      // Separation of duties: whoever made the call cannot let it through.
+      if (existing.principal === principal) {
+        return problem(403, "forbidden", "you cannot decide on your own call", requestId);
+      }
+      const at = new Date(deps.clock()).toISOString();
+      const trimmed = typeof note === "string" && note.trim() !== "" ? note.trim() : null;
+      const decided = await deps.approvals.decide(id, decision, principal, trimmed, at);
+      if (!decided.ok) {
+        return problem(
+          409,
+          "conflict",
+          "this request is no longer pending: it was decided or it lapsed",
+          requestId,
+        );
+      }
+      const event: ApprovalEvent = {
+        v: 1,
+        type: "approval",
+        id: deps.newId(),
+        at,
+        requestId,
+        principal,
+        approval: id,
+        decision,
+        note: trimmed,
+      };
+      await auditChange(event);
+      return c.json({ approval: decided.record });
     },
   );
 

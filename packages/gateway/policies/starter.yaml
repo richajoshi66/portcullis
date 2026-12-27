@@ -15,15 +15,13 @@ rules:
   - id: exfiltration-needs-a-human
     description: >
       A session that has read outside content and private data may be carrying
-      instructions planted in that content. It cannot send data out. (Milestone 3c
-      turns this into a request for approval.)
+      instructions planted in that content. Sending data out then needs a person.
     when: >
       "external_send" in tool.labels &&
       "untrusted_content" in session.labels && "sensitive_read" in session.labels
-    then: deny
-    message: >
-      This session has read outside content and private data, so it cannot send data
-      out. Start a new session, or ask an administrator.
+    then: require_approval
+    timeout: 10m
+    message: This session has read outside content and private data, so sending needs a person.
 
   - id: no-local-files
     description: Resources outside the server's own schemes stay closed.

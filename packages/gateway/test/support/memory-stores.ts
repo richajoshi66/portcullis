@@ -13,6 +13,13 @@ import type {
 import type { PolicyStore, StoredPolicy } from "../../src/ports/policies.ts";
 import type { RateLimiter } from "../../src/ports/rate-limit.ts";
 import type { Sessions } from "../../src/ports/sessions.ts";
+import type {
+  ApprovalRecord,
+  ApprovalStatus,
+  Approvals,
+  Decided,
+  NewApproval,
+} from "../../src/ports/approvals.ts";
 import { taint, use, type SessionState, type Step } from "../../src/policy/session.ts";
 
 /** The audit store contract in memory, including the unique sequence and event id. */
@@ -238,5 +245,115 @@ export class MemorySessions implements Sessions {
     }
     this.apply(key, (previous) => taint(previous, taints, this.clock(), idleMs));
     return Promise.resolve();
+  }
+}
+
+/** Approval requests in memory, with the D1 store's rules (one pending per call, one use per grant). */
+export class MemoryApprovals implements Approvals {
+  readonly records = new Map<string, ApprovalRecord>();
+
+  private update(id: string, change: Partial<ApprovalRecord>): ApprovalRecord {
+    const next = { ...(this.records.get(id) as ApprovalRecord), ...change };
+    this.records.set(id, next);
+    return next;
+  }
+
+  private lapse(at: string, fingerprint: string | null): void {
+    for (const record of this.records.values()) {
+      if (
+        record.status === "pending" &&
+        record.expiresAt <= at &&
+        (fingerprint === null || record.fingerprint === fingerprint)
+      ) {
+        this.update(record.id, { status: "expired", arguments: null });
+      }
+    }
+  }
+
+  consume(fingerprint: string, at: string): Promise<string | null> {
+    const grant = [...this.records.values()].find(
+      (record) =>
+        record.fingerprint === fingerprint && record.status === "approved" && record.expiresAt > at,
+    );
+    if (grant === undefined) {
+      return Promise.resolve(null);
+    }
+    this.update(grant.id, { status: "used", usedAt: at });
+    return Promise.resolve(grant.id);
+  }
+
+  denied(fingerprint: string, at: string): Promise<ApprovalRecord | null> {
+    return Promise.resolve(
+      [...this.records.values()].find(
+        (record) =>
+          record.fingerprint === fingerprint && record.status === "denied" && record.expiresAt > at,
+      ) ?? null,
+    );
+  }
+
+  hold(request: NewApproval): Promise<ApprovalRecord> {
+    this.lapse(request.createdAt, request.fingerprint);
+    const pending = [...this.records.values()].find(
+      (record) => record.fingerprint === request.fingerprint && record.status === "pending",
+    );
+    if (pending !== undefined) {
+      return Promise.resolve(pending);
+    }
+    const record: ApprovalRecord = {
+      ...request,
+      status: "pending",
+      expiresAt: new Date(Date.parse(request.createdAt) + request.timeoutMs).toISOString(),
+      decidedBy: null,
+      decidedAt: null,
+      note: null,
+      usedAt: null,
+    };
+    this.records.set(record.id, record);
+    return Promise.resolve(record);
+  }
+
+  get(id: string): Promise<ApprovalRecord | null> {
+    return Promise.resolve(this.records.get(id) ?? null);
+  }
+
+  list(
+    status: ApprovalStatus | null,
+    at: string,
+    limit: number,
+  ): Promise<readonly ApprovalRecord[]> {
+    this.lapse(at, null);
+    return Promise.resolve(
+      [...this.records.values()]
+        .filter((record) => status === null || record.status === status)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, limit),
+    );
+  }
+
+  decide(
+    id: string,
+    decision: "approved" | "denied",
+    by: string,
+    note: string | null,
+    at: string,
+  ): Promise<Decided> {
+    const record = this.records.get(id);
+    if (record === undefined) {
+      return Promise.resolve({ ok: false, why: "not-found" });
+    }
+    if (record.status !== "pending" || record.expiresAt <= at) {
+      return Promise.resolve({ ok: false, why: "not-pending" });
+    }
+    return Promise.resolve({
+      ok: true,
+      record: this.update(id, {
+        status: decision,
+        decidedBy: by,
+        decidedAt: at,
+        note,
+        arguments: null,
+        expiresAt: new Date(Date.parse(at) + record.timeoutMs).toISOString(),
+      }),
+    });
   }
 }

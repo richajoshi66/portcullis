@@ -118,6 +118,7 @@ interface Outcome {
   readonly labels?: readonly string[];
   readonly sessionLabels?: readonly string[];
   readonly taints?: readonly string[];
+  readonly approval?: string | null;
   readonly status: number;
 }
 
@@ -149,6 +150,7 @@ async function record(context: Context, outcome: Outcome): Promise<void> {
     labels: outcome.labels ?? [],
     sessionLabels: outcome.sessionLabels ?? [],
     taints: outcome.taints ?? [],
+    approval: outcome.approval ?? null,
     status: outcome.status,
     latencyMs: Math.max(0, deps.clock() - context.started),
   };
@@ -341,7 +343,7 @@ export async function handleMcp(
   let policy: Pass["policy"] = null;
   if (call !== null) {
     const key = sessionKey(principal, session);
-    const outcome = await decide(gate, principal, upstreamName, call, key);
+    const outcome = await decide(gate, principal, upstreamName, call, { key, id: session });
     if (!outcome.pass) {
       audit(context, {
         principal,
@@ -353,6 +355,7 @@ export async function handleMcp(
         rule: outcome.rule,
         labels: outcome.labels,
         sessionLabels: outcome.sessionLabels,
+        approval: outcome.approval,
         status: refusalStatus(call.method, outcome),
       });
       return refusal(context, message, call.method, outcome);
@@ -364,6 +367,7 @@ export async function handleMcp(
       sessionLabels: outcome.sessionLabels,
       taints: outcome.taints,
       sessionKey: key,
+      approval: outcome.approval,
     };
   }
   return forwardAndAudit(context, {
@@ -382,7 +386,10 @@ function refusalStatus(method: string, outcome: Refused): number {
   if (method === "tools/call") {
     return 200;
   }
-  return outcome.decision === "rate_limited" ? 429 : outcome.decision === "deny" ? 403 : 400;
+  if (outcome.decision === "rate_limited") {
+    return 429;
+  }
+  return outcome.decision === "reject" ? 400 : 403;
 }
 
 /**
@@ -417,11 +424,20 @@ function refusal(
     };
     return new Response(JSON.stringify(body), { status: 200, headers });
   }
-  const code = outcome.decision === "rate_limited" ? ErrorCode.RateLimited : ErrorCode.PolicyDenied;
+  const code =
+    outcome.decision === "rate_limited"
+      ? ErrorCode.RateLimited
+      : outcome.decision === "held"
+        ? ErrorCode.ApprovalRequired
+        : ErrorCode.PolicyDenied;
+  const data = {
+    ...(outcome.rule === null ? {} : { rule: outcome.rule }),
+    ...(outcome.approval === null ? {} : { approval: outcome.approval }),
+  };
   const error =
-    outcome.rule === null
+    Object.keys(data).length === 0
       ? { code, message: outcome.message }
-      : { code, message: outcome.message, data: { rule: outcome.rule } };
+      : { code, message: outcome.message, data };
   return new Response(JSON.stringify({ jsonrpc: "2.0", id, error }), {
     status: refusalStatus(method, outcome),
     headers,
@@ -445,6 +461,7 @@ interface Pass {
     readonly sessionLabels: readonly string[];
     readonly taints: readonly string[];
     readonly sessionKey: string;
+    readonly approval: string | null;
   } | null;
 }
 
@@ -458,6 +475,7 @@ async function forwardAndAudit(context: Context, pass: Pass): Promise<Response> 
           rule: pass.policy.rule,
           labels: pass.policy.labels,
           sessionLabels: pass.policy.sessionLabels,
+          approval: pass.policy.approval,
         };
   const method = request.method === "GET" ? "GET" : request.method === "DELETE" ? "DELETE" : "POST";
   let response: Response;

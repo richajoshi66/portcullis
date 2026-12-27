@@ -1,10 +1,11 @@
-import type { CallEvent, PolicyEvent, ToolEvent } from "../../src/audit/event.ts";
+import type { ApprovalEvent, CallEvent, PolicyEvent, ToolEvent } from "../../src/audit/event.ts";
 import { createAuthenticator } from "../../src/auth/token.ts";
 import { loadConfig } from "../../src/config.ts";
 import type { Deps } from "../../src/deps.ts";
 import type { Fetcher } from "../../src/proxy/forward.ts";
 import {
   MemoryAnchorStore,
+  MemoryApprovals,
   MemoryAuditStore,
   MemoryPolicyStore,
   MemorySessions,
@@ -22,6 +23,8 @@ export interface TestDeps extends Deps {
   readonly policyEvents: PolicyEvent[];
   /** Approved tool definitions. */
   readonly toolEvents: ToolEvent[];
+  /** Decisions on held calls. */
+  readonly approvalEvents: ApprovalEvent[];
   readonly store: MemoryAuditStore;
   readonly calls: MemoryAuditStore;
   readonly anchors: MemoryAnchorStore;
@@ -29,8 +32,14 @@ export interface TestDeps extends Deps {
   readonly catalog: MemoryToolCatalog;
   readonly rateLimit: ReturnType<typeof memoryRateLimiter>;
   readonly sessions: MemorySessions;
+  readonly approvals: MemoryApprovals;
   /** Move the clock forward. */
   advance(ms: number): void;
+  /**
+   * Runs each time a held call waits, after the fake clock has moved on: a test approves or
+   * denies from here, as a person would while the call is waiting.
+   */
+  whileWaiting: (() => Promise<void>) | null;
 }
 
 export interface TestOptions {
@@ -51,11 +60,13 @@ export function testDeps(
     UPSTREAMS: JSON.stringify({ notes: "https://notes.upstream.test/mcp" }),
     UPSTREAM_NOTES_TOKEN: "upstream-credential",
     CACHE_SECONDS: "0",
+    APPROVAL_WAIT_SECONDS: "0",
     ...vars,
   });
   const events: CallEvent[] = [];
   const policyEvents: PolicyEvent[] = [];
   const toolEvents: ToolEvent[] = [];
+  const approvalEvents: ApprovalEvent[] = [];
   let id = 0;
   let now = Date.UTC(2027, 0, 4, 9, 0, 0);
   const clock = () => now;
@@ -71,7 +82,7 @@ export function testDeps(
     });
   }
   const store = new MemoryAuditStore();
-  return {
+  const deps: TestDeps = {
     config,
     authenticate: createAuthenticator(config.auth),
     fetcher,
@@ -80,8 +91,10 @@ export function testDeps(
         events.push(event);
       } else if (event.type === "policy") {
         policyEvents.push(event);
-      } else {
+      } else if (event.type === "tool") {
         toolEvents.push(event);
+      } else {
+        approvalEvents.push(event);
       }
       return Promise.resolve();
     },
@@ -92,13 +105,21 @@ export function testDeps(
     catalog: new MemoryToolCatalog(),
     rateLimit: memoryRateLimiter(clock),
     sessions: new MemorySessions(clock),
+    approvals: new MemoryApprovals(),
+    async sleep(ms) {
+      now += ms;
+      await deps.whileWaiting?.();
+    },
+    whileWaiting: null,
     clock,
     newId: () => `id-${String(++id).padStart(8, "0")}`,
     events,
     policyEvents,
     toolEvents,
+    approvalEvents,
     advance(ms) {
       now += ms;
     },
   };
+  return deps;
 }

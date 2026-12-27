@@ -10,6 +10,9 @@ import type { Gate } from "./gate/decide.ts";
 import { PolicySource } from "./gate/policy-source.ts";
 import { handleMcp, resourceUri } from "./proxy/data-plane.ts";
 
+/** How often a held call checks whether a person has decided. */
+const APPROVAL_POLL_MS = 1000;
+
 /** The decision pipeline, with its per-isolate caches. Built once per app, so once per isolate. */
 export function createGate(deps: Deps): Gate {
   const ttl = deps.config.cacheTtlMs;
@@ -19,6 +22,12 @@ export function createGate(deps: Deps): Gate {
     rateLimit: deps.rateLimit,
     sessions: deps.sessions,
     sessionIdleMs: deps.config.sessionIdleMs,
+    approvals: deps.approvals,
+    approvalWaitMs: deps.config.approvalWaitMs,
+    approvalPollMs: APPROVAL_POLL_MS,
+    sleep: deps.sleep,
+    clock: deps.clock,
+    newId: deps.newId,
   };
 }
 

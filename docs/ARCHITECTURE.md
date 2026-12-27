@@ -42,6 +42,7 @@ One Worker serves three entry points: `fetch` (the data plane and the control pl
    - The policy's `classify` entries label the call (all matching entries apply; an error denies), and the session's labels are read from its Durable Object. The session is the token subject plus the optional `Portcullis-Session` header ([ADR 10](adr/0010-session-labels-taint-before-deliver.md)).
    - The policy in force decides (`policy/`, pure): rules in order, first match wins, every evaluation error denies, no policy denies everything. Rules see the call's labels and the session's. See [POLICY.md](POLICY.md) and [ADR 5](adr/0005-cel-policies-first-match-fail-closed.md).
    - A `rate_limit` verdict takes a token from its bucket, a Durable Object per bucket ([ADR 7](adr/0007-rate-limits-in-durable-objects.md)).
+   - A `require_approval` verdict (`gate/approval.ts`) uses a standing grant for this exact call if there is one. Otherwise it refuses at once if a denial stands, or opens an approval request (one per call), waits up to `APPROVAL_WAIT_SECONDS` for a decision, and answers that the call is held ([ADR 11](adr/0011-approvals-as-single-use-grants.md)).
    - A refused tool call is answered as a tool result with `isError: true` and a sentence the model can act on; other methods get a JSON-RPC error ([ADR 6](adr/0006-learn-tools-from-what-the-agent-sees.md)).
 6. **Forward and taint** (`proxy/forward.ts`). Only allowlisted request headers go up; the client's token is replaced with the upstream's credential ([ADR 3](adr/0003-never-pass-a-client-token-through.md)). Redirects are not followed. The response streams back with an allowlisted set of headers; an upstream 401, 403 or redirect becomes 502. Once the upstream has answered, the call's taints are stored in the session, and only then is the answer passed on; if they cannot be stored the answer is withheld (502).
 7. **Pin tools.** A successful `tools/list` answer is read (an event stream only until the answer arrives) and its tools recorded: each definition is hashed, the first one seen for a tool is pinned, and a different one quarantines the tool. The agent receives the answer with only active, pinned tools in it ([ADR 9](adr/0009-pin-tools-on-first-sight-and-withhold-changes.md)).
@@ -69,9 +70,18 @@ The tool catalog lives in D1: `tools` holds one row per upstream and tool, with 
 
 `createGate` in `app.ts` builds these caches once per app, which `index.ts` builds once per isolate.
 
+## Approvals
+
+Approval requests live in D1 (`approvals`). Each is bound to one call by a fingerprint: the SHA-256 of the session key, upstream, method, target and arguments. Every change of state is one conditional statement:
+- holding inserts unless the call already has a pending request (a partial unique index);
+- deciding updates only a pending, unlapsed request, so of concurrent decisions exactly one wins;
+- using a grant updates only an approved, unexpired one, so a grant admits one call.
+
+Times are stored as epoch milliseconds, so expiry is arithmetic in SQL. Arguments are stored while a request is pending and cleared when it is decided or lapses. Decisions are audit records (`type: "approval"`).
+
 ## The control plane
 
-`/api/policies` (GET, PUT), `/api/tools` (and each tool's versions and approval), `/api/calls`, `/api/calls/{id}`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
+`/api/policies` (GET, PUT), `/api/tools` (and each tool's versions and approval), `/api/approvals` (list, read, decide), `/api/calls`, `/api/calls/{id}`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
 
 The CLI (`packages/cli`) runs `verify-audit` against that API or against exported files. Both call the same `verifyChain`, imported from the gateway package, so the offline check is the same code as the online one.
 
@@ -83,10 +93,10 @@ The `calls` table holds one row per call event: who, which upstream, the method 
 
 ## Configuration
 
-`CACHE_SECONDS` (0 to 300, default 15) sets how long an isolate trusts its copy of the policy and the catalog. `SESSION_IDLE_SECONDS` (60 to 86,400, default 3,600) sets how long a session keeps its labels without a call.
+`CACHE_SECONDS` (0 to 300, default 15) sets how long an isolate trusts its copy of the policy and the catalog. `SESSION_IDLE_SECONDS` (60 to 86,400, default 3,600) sets how long a session keeps its labels without a call. `APPROVAL_WAIT_SECONDS` (0 to 50, default 20) sets how long a held call waits for a decision before it is answered.
 
 `config.ts` turns Worker variables into a typed `Config` or refuses to start; the Worker then answers 503 for every request. `APP_ENV` defaults to `production`, the strictest setting. It refuses: both or neither of `JWT_JWKS_URL` and `JWT_SECRET`; `JWT_SECRET` in production or shorter than 32 bytes; a non-https JWKS URL; non-https upstreams outside local; upstream names outside `[a-z][a-z0-9-]{0,31}`; a body limit outside 1 KiB to 16 MiB.
 
 ## Ports
 
-`ports/` defines `AuditStore`, `AnchorStore`, `AuditSink`, `CallLog`, `PolicyStore`, `ToolCatalog`, `RateLimiter` and `Sessions`. The Cloudflare adapters (D1, R2, Queues, Durable Objects) are the only code that names platform types (rule 3 in [AGENTS.md](../AGENTS.md)); tests use in-memory stores with the same uniqueness guarantees, and the integration tests run the real adapters in workerd.
+`ports/` defines `AuditStore`, `AnchorStore`, `AuditSink`, `CallLog`, `PolicyStore`, `ToolCatalog`, `RateLimiter`, `Sessions` and `Approvals`. The Cloudflare adapters (D1, R2, Queues, Durable Objects) are the only code that names platform types (rule 3 in [AGENTS.md](../AGENTS.md)); tests use in-memory stores with the same uniqueness guarantees, and the integration tests run the real adapters in workerd.

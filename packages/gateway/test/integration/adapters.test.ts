@@ -9,7 +9,9 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import worker from "../../src/index.ts";
+import { D1Approvals } from "../../src/ports/cloudflare/d1-approvals.ts";
 import { D1PolicyStore } from "../../src/ports/cloudflare/d1-policy-store.ts";
+import type { NewApproval } from "../../src/ports/approvals.ts";
 import { D1ToolCatalog } from "../../src/ports/cloudflare/d1-tool-catalog.ts";
 import { durableRateLimiter } from "../../src/ports/cloudflare/rate-limiter.ts";
 import { durableSessions } from "../../src/ports/cloudflare/session-store.ts";
@@ -21,6 +23,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM policies"),
     env.DB.prepare("DELETE FROM tools"),
     env.DB.prepare("DELETE FROM tool_versions"),
+    env.DB.prepare("DELETE FROM approvals"),
   ]);
 });
 
@@ -136,6 +139,111 @@ describe("the D1 tool catalog", () => {
     });
     const [again] = await catalog.record("demo", [tool("search", "b")], DAY3);
     expect(again?.status).toBe("active");
+  });
+});
+
+describe("the D1 approvals store", () => {
+  const T0 = "2027-01-04T09:00:00.000Z";
+  const at = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
+  const request = (id: string, fingerprint = "f".repeat(64)): NewApproval => ({
+    id,
+    fingerprint,
+    principal: "agent-1",
+    session: "chat-1",
+    upstream: "lab",
+    method: "tools/call",
+    target: "mail.send",
+    argKeys: ["body", "to"],
+    arguments: { to: "team@example.com", body: "minutes" },
+    rule: "mail-needs-a-human",
+    reason: "Sending mail needs a person.",
+    policyVersion: 3,
+    labels: ["external_send"],
+    sessionLabels: [],
+    timeoutMs: 600_000,
+    createdAt: T0,
+  });
+
+  it("keeps one pending request per call, even when held concurrently", async () => {
+    const store = new D1Approvals(env.DB);
+    const held = await Promise.all([
+      store.hold(request("ap_1")),
+      store.hold(request("ap_2")),
+      store.hold(request("ap_3")),
+    ]);
+    expect(new Set(held.map((record) => record.id)).size).toBe(1);
+    expect(held[0]).toMatchObject({
+      status: "pending",
+      arguments: { to: "team@example.com", body: "minutes" },
+      expiresAt: at(10),
+      decidedAt: null,
+    });
+    expect(await store.list("pending", at(1), 10)).toHaveLength(1);
+  });
+
+  it("lets exactly one of two concurrent decisions win", async () => {
+    const store = new D1Approvals(env.DB);
+    const { id } = await store.hold(request("ap_1"));
+    const results = await Promise.all([
+      store.decide(id, "approved", "reviewer-1", null, at(1)),
+      store.decide(id, "denied", "reviewer-2", "no", at(1)),
+    ]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    expect(results.find((result) => !result.ok)).toEqual({ ok: false, why: "not-pending" });
+    expect(await store.decide("ap_missing", "approved", "r", null, at(1))).toEqual({
+      ok: false,
+      why: "not-found",
+    });
+  });
+
+  it("uses a grant once, within the timeout after the decision", async () => {
+    const store = new D1Approvals(env.DB);
+    const { id } = await store.hold(request("ap_1"));
+    const decided = await store.decide(id, "approved", "reviewer-1", null, at(5));
+    expect(decided.ok && decided.record).toMatchObject({ expiresAt: at(15), arguments: null });
+    const uses = await Promise.all([
+      store.consume("f".repeat(64), at(6)),
+      store.consume("f".repeat(64), at(6)),
+    ]);
+    expect(uses.filter((use) => use !== null)).toEqual([id]);
+    expect((await store.get(id))?.status).toBe("used");
+    const second = await store.hold(request("ap_2"));
+    await store.decide(second.id, "approved", "reviewer-1", null, at(7));
+    expect(await store.consume("f".repeat(64), at(17))).toBeNull();
+  });
+
+  it("keeps a denial standing for the timeout, and lets pending requests lapse", async () => {
+    const store = new D1Approvals(env.DB);
+    const { id } = await store.hold(request("ap_1"));
+    await store.decide(id, "denied", "reviewer-1", "no", at(1));
+    expect((await store.denied("f".repeat(64), at(10)))?.note).toBe("no");
+    expect(await store.denied("f".repeat(64), at(11))).toBeNull();
+    const other = await store.hold(request("ap_2", "e".repeat(64)));
+    expect(await store.list("pending", at(10), 10)).toEqual([]);
+    expect(await store.get(other.id)).toMatchObject({ status: "expired", arguments: null });
+    expect(await store.decide(other.id, "approved", "r", null, at(10))).toEqual({
+      ok: false,
+      why: "not-pending",
+    });
+    // A lapsed request makes way for a new one for the same call.
+    const again = await store.hold({ ...request("ap_3", "e".repeat(64)), createdAt: at(12) });
+    expect(again.id).toBe("ap_3");
+    expect((await store.list(null, at(12), 10)).map((record) => record.id)).toEqual([
+      "ap_3",
+      "ap_1",
+      "ap_2",
+    ]);
+  });
+
+  it("keeps only the names of arguments too large to show", async () => {
+    const store = new D1Approvals(env.DB);
+    const record = await store.hold({
+      ...request("ap_1"),
+      arguments: { body: "x".repeat(70 * 1024) },
+      argKeys: ["body"],
+    });
+    expect(record.arguments).toBeNull();
+    expect(record.argKeys).toEqual(["body"]);
   });
 });
 

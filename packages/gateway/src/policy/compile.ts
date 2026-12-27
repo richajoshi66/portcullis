@@ -41,6 +41,7 @@ export interface CompiledRule {
   readonly effect: Effect;
   readonly message: string | null;
   readonly limit: Limit | null;
+  readonly timeoutMs: number | null;
   readonly when: Program;
   readonly key: Program | null;
 }
@@ -214,6 +215,7 @@ export function compilePolicy(text: string, version: number): Read<CompiledPolic
         effect: rule.then,
         message: rule.message,
         limit: rule.limit,
+        timeoutMs: rule.timeoutMs,
         when,
         key,
       });

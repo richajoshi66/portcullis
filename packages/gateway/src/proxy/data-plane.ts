@@ -3,7 +3,7 @@
  *
  * Lifecycle: authenticate, read the body within a size limit, parse and check it against its
  * headers, decide named calls (catalog, schema, policy, rate limit; `gate/decide.ts`), forward,
- * learn tools from `tools/list` answers, and audit every authenticated request through the queue.
+ * pin tools from `tools/list` answers and withhold quarantined ones, and audit every authenticated request through the queue.
  */
 import { sha256Hex, canonicalJson } from "../audit/chain.ts";
 import type { CallEvent, Decision } from "../audit/event.ts";
@@ -19,8 +19,8 @@ import {
   type McpMessage,
   type ProtocolError,
 } from "../protocol/mcp.ts";
-import { SseReader } from "../protocol/sse.ts";
-import { readToolList, type ListedTool } from "../protocol/tools.ts";
+import { encodeEvent, SseReader, type SseEvent } from "../protocol/sse.ts";
+import { readToolList, withTools, type ListedTool } from "../protocol/tools.ts";
 import { isUpstreamName, type UpstreamConfig } from "../config.ts";
 import type { Deps } from "../deps.ts";
 import { forward } from "./forward.ts";
@@ -445,9 +445,14 @@ async function forwardAndAudit(context: Context, pass: Pass): Promise<Response> 
 }
 
 /**
- * Read a `tools/list` answer, record its tools in the catalog, and hand the same bytes on. A
- * JSON answer is read whole; an event stream is read until the answer arrives, since a 2025-era
- * server may keep the stream open after it. Either way the size limit applies.
+ * Read a `tools/list` answer, record its tools in the catalog, and hand the agent the answer with
+ * only the tools it may see: those whose listed definition is the pinned one, and not
+ * quarantined. A changed description never reaches the model.
+ *
+ * A JSON answer is read whole. An event stream is read until the answer arrives (a 2025-era
+ * server may keep it open), and handed on as the events before it plus the rewritten answer.
+ * Either way the size limit applies. If the catalog cannot be updated, the agent gets an error
+ * rather than an unchecked list.
  */
 async function learnTools(context: Context, id: JsonRpcId, response: Response): Promise<Response> {
   const limit = context.deps.config.maxBodyBytes;
@@ -458,9 +463,19 @@ async function learnTools(context: Context, id: JsonRpcId, response: Response): 
   }
   const decoder = new TextDecoder();
   const sse = new SseReader();
+  const before: SseEvent[] = [];
   let text = "";
   let size = 0;
-  let tools: readonly ListedTool[] | null = null;
+  let answer: {
+    message: Record<string, unknown>;
+    tools: readonly ListedTool[];
+    event: SseEvent | null;
+  } | null = null;
+  const toolList = (data: string, event: SseEvent | null) => {
+    const message = parseJson(data);
+    const tools = readToolList(message, id);
+    return tools === null ? null : { message: message as Record<string, unknown>, tools, event };
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) {
@@ -470,23 +485,20 @@ async function learnTools(context: Context, id: JsonRpcId, response: Response): 
     if (size > limit) {
       await reader.cancel();
       log("warn", "tool list too large to inspect", { requestId: context.requestId, limit });
-      return jsonRpcError(
-        {
-          status: 502,
-          code: ErrorCode.InternalError,
-          message: "The tool list is too large to inspect",
-          id,
-        },
-        context.requestId,
-      );
+      return toolListError(context, id, "The tool list is too large to inspect");
     }
     const chunk = decoder.decode(value, { stream: true });
     text += chunk;
     if (isStream) {
-      for (const data of sse.push(chunk)) {
-        tools ??= readToolList(parseJson(data), id);
+      for (const event of sse.push(chunk)) {
+        if (answer === null) {
+          answer = toolList(event.data, event);
+          if (answer === null) {
+            before.push(event);
+          }
+        }
       }
-      if (tools !== null) {
+      if (answer !== null) {
         await reader.cancel();
         break;
       }
@@ -494,20 +506,47 @@ async function learnTools(context: Context, id: JsonRpcId, response: Response): 
   }
   if (!isStream) {
     text += decoder.decode();
-    tools = readToolList(parseJson(text), id);
+    answer = toolList(text, null);
   }
-  if (tools !== null) {
-    try {
-      await context.gate.catalog.observe(context.upstreamName, tools);
-    } catch (error) {
-      // The agent still gets its list; calls to tools the catalog lacks are refused as unknown.
-      log("error", "tool catalog not updated", {
+  if (answer === null) {
+    return new Response(text, { status: response.status, headers: response.headers });
+  }
+  let shown: readonly ListedTool[];
+  try {
+    const observed = await context.gate.catalog.observe(context.upstreamName, answer.tools);
+    shown = observed.shown;
+    if (observed.quarantined.length > 0) {
+      log("warn", "quarantined tools withheld from a tool list", {
         requestId: context.requestId,
-        error: error instanceof Error ? error.message : String(error),
+        upstream: context.upstreamName,
+        tools: observed.quarantined.join(","),
       });
     }
+  } catch (error) {
+    log("error", "tool catalog not updated", {
+      requestId: context.requestId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return toolListError(context, id, "The tool list could not be checked");
   }
-  return new Response(text, { status: response.status, headers: response.headers });
+  const rewritten = JSON.stringify(
+    withTools(
+      answer.message,
+      shown.map((tool) => tool.definition),
+    ),
+  );
+  const body =
+    answer.event === null
+      ? rewritten
+      : [...before, { data: rewritten, id: answer.event.id }].map(encodeEvent).join("");
+  return new Response(body, { status: response.status, headers: response.headers });
+}
+
+function toolListError(context: Context, id: JsonRpcId, message: string): Response {
+  return jsonRpcError(
+    { status: 502, code: ErrorCode.InternalError, message, id },
+    context.requestId,
+  );
 }
 
 function parseJson(text: string): unknown {

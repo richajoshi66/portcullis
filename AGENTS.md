@@ -59,7 +59,7 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 15 | No dependency with a known high or critical advisory | `pnpm audit --audit-level high` in CI |
 | 16 | Policy decides every `tools/call`, `resources/read` and `prompts/get`; with no policy, or when a condition errors, the call is denied | `policy.test.ts`, including a property test that no erroring rule allows; `integration/policy.test.ts` |
 | 17 | A policy is stored only if it compiles; unknown variables and functions fail the save, and each change is audited | `policy.test.ts`, `control.test.ts` |
-| 18 | A tool call reaches the upstream only for a tool learned from a `tools/list` answer, with arguments that match its schema | `integration/policy.test.ts` |
+| 18 | A tool call reaches the upstream only for a tool learned from a `tools/list` answer, not quarantined, with arguments that match its pinned schema | `integration/policy.test.ts`, `pinning.test.ts` |
 | 19 | A rate-limit bucket never admits more than its limit plus what the elapsed time refills, counted once across isolates | `bucket.test.ts` (property test), `adapters.test.ts` |
 | 20 | Refused tool calls are tool results with `isError: true` (with `resultType` in the 2026 era); other refusals are JSON-RPC errors | `integration/policy.test.ts`, with the official SDK client in both eras |
 | 21 | The starter policy compiles and decides as its comments say | `starter-policy.test.ts` |
@@ -68,6 +68,8 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 24 | The dashboard calls the gateway only through `src/api/client.ts` | ESLint `fetch-only-in-client` (`no-restricted-globals`), with a canary and an allowed control |
 | 25 | Dashboard hooks follow the React rules, including complete effect dependencies | `eslint-plugin-react-hooks` recommended, `exhaustive-deps` as an error, with a canary |
 | 26 | The dashboard has no axe-core violations in the states its tests render, and shows untrusted names as text | `app.test.tsx` |
+| 27 | A tool's first definition is pinned; a changed definition quarantines it, is withheld from every tool list the agent receives, and is pinned only by an audited approval | `pinning.test.ts`, `adapters.test.ts`, `control.test.ts` |
+| 28 | If the catalog cannot be updated, the agent gets an error, never an unchecked tool list | `integration/policy.test.ts` |
 
 ## Commands
 

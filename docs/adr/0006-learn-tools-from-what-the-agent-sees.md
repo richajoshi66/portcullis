@@ -1,6 +1,6 @@
 # 6. Learn tools from the lists agents receive, and refuse calls as tool errors
 
-Date: 2026-12-27. Status: accepted.
+Date: 2026-12-27. Status: accepted; the catalog half is extended by [ADR 9](0009-pin-tools-on-first-sight-and-withhold-changes.md).
 
 ## Context
 

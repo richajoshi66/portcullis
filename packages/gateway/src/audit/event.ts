@@ -1,6 +1,6 @@
 /**
- * What the audit chain records: every authenticated request to the data plane, and every change
- * of policy. Argument values are never stored: only their keys and a digest, until the
+ * What the audit chain records: every authenticated request to the data plane, every change
+ * of policy, and every approval of a tool definition. Argument values are never stored: only their keys and a digest, until the
  * detectors that can redact them exist.
  */
 import type { Era } from "../protocol/mcp.ts";
@@ -56,4 +56,18 @@ export interface PolicyEvent {
   readonly digest: string;
 }
 
-export type AuditEvent = CallEvent | PolicyEvent;
+export interface ToolEvent {
+  readonly v: 1;
+  readonly type: "tool";
+  readonly id: string;
+  readonly at: string;
+  readonly requestId: string;
+  /** Who approved the definition. */
+  readonly principal: string;
+  readonly upstream: string;
+  readonly tool: string;
+  /** SHA-256 of the approved definition, now pinned. */
+  readonly hash: string;
+}
+
+export type AuditEvent = CallEvent | PolicyEvent | ToolEvent;

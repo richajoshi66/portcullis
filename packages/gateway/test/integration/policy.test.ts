@@ -46,14 +46,14 @@ describe.each<Era>(["modern", "legacy"])("policy with a %s-era client", (era) =>
     return { upstream, deps, client, settle };
   };
 
-  it("learns the tools the agent lists, with hashes of their schemas", async () => {
+  it("pins the tools the agent lists, each by a hash of its whole definition", async () => {
     const { deps, client } = await setup();
     await client.listTools();
     await client.close();
-    const tools = await deps.catalog.list("notes");
+    const tools = await deps.catalog.list("notes", null);
     expect(tools.map((tool) => tool.name).sort()).toEqual(["notes.delete", "notes.search"]);
-    expect(tools[0]?.schemaHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(tools[0]?.descriptionHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(tools[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(tools.every((tool) => tool.status === "active")).toBe(true);
   });
 
   it("answers a denied call as a tool error the model can read, without reaching the server", async () => {
@@ -259,7 +259,10 @@ describe("learning tools", () => {
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(
-            new TextEncoder().encode(`event: message\ndata: ${JSON.stringify(LIST)}\n\n`),
+            new TextEncoder().encode(
+              `: keep-alive\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n` +
+                `event: message\nid: 7\ndata: ${JSON.stringify(LIST)}\n\n`,
+            ),
           );
         },
         cancel() {
@@ -271,7 +274,10 @@ describe("learning tools", () => {
       );
     });
     const response = await listRequest(deps);
-    expect(await response.text()).toContain('"name":"a"');
+    expect(await response.text()).toBe(
+      `data: {"jsonrpc":"2.0","method":"notifications/progress"}\n\n` +
+        `id: 7\ndata: ${JSON.stringify(LIST)}\n\n`,
+    );
     expect(cancelled).toBe(true);
     expect(deps.catalog.tools.has("notes\na")).toBe(true);
   });
@@ -289,12 +295,32 @@ describe("learning tools", () => {
     expect(deps.catalog.tools.size).toBe(0);
   });
 
-  it("still hands the list on when the catalog cannot be written", async () => {
+  it("answers with an error, not an unchecked list, when the catalog cannot be written", async () => {
     const deps = testDeps(() => Promise.resolve(Response.json(LIST)));
     deps.catalog.record = () => Promise.reject(new Error("D1 unavailable"));
     const response = await listRequest(deps);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(LIST);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      id: 1,
+      error: { message: "The tool list could not be checked" },
+    });
+  });
+
+  it("shows only well-formed tools, keeping the rest of the answer", async () => {
+    const answer = {
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        tools: [{ name: "a", inputSchema: { type: "object" } }, { name: "no-schema" }, "junk"],
+        nextCursor: "page-2",
+      },
+    };
+    const deps = testDeps(() => Promise.resolve(Response.json(answer)));
+    const response = await listRequest(deps);
+    expect(await response.json()).toEqual({
+      ...answer,
+      result: { ...answer.result, tools: [answer.result.tools[0]] },
+    });
   });
 
   it("passes on answers it cannot read as a tool list unchanged", async () => {

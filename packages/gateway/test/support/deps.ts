@@ -20,6 +20,7 @@ export interface TestDeps extends Deps {
   readonly events: CallEvent[];
   readonly policyEvents: PolicyEvent[];
   readonly store: MemoryAuditStore;
+  readonly calls: MemoryAuditStore;
   readonly anchors: MemoryAnchorStore;
   readonly policies: MemoryPolicyStore;
   readonly catalog: MemoryToolCatalog;
@@ -64,6 +65,7 @@ export function testDeps(
       createdBy: "setup",
     });
   }
+  const store = new MemoryAuditStore();
   return {
     config,
     authenticate: createAuthenticator(config.auth),
@@ -76,7 +78,8 @@ export function testDeps(
       }
       return Promise.resolve();
     },
-    store: new MemoryAuditStore(),
+    store,
+    calls: store,
     anchors: new MemoryAnchorStore(),
     policies,
     catalog: new MemoryToolCatalog(),

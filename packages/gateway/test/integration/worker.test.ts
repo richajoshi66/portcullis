@@ -58,7 +58,10 @@ async function deliver(ids: readonly string[]) {
 
 // Storage is isolated per test file, not per test: start each test from an empty chain.
 beforeEach(async () => {
-  await env.DB.prepare("DELETE FROM audit_chain").run();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM audit_chain"),
+    env.DB.prepare("DELETE FROM calls"),
+  ]);
   const listing = await env.AUDIT_ANCHORS.list({ prefix: "anchors/" });
   await Promise.all(listing.objects.map((object) => env.AUDIT_ANCHORS.delete(object.key)));
 });
@@ -106,7 +109,7 @@ describe("the worker", () => {
     if (record === undefined) {
       throw new Error("setup");
     }
-    await expect(store.append([{ record, eventId: "other" }])).rejects.toThrow();
+    await expect(store.append([{ record, eventId: "other", call: null }])).rejects.toThrow();
   });
 
   it("asks for redelivery when the chain cannot be written", async () => {
@@ -160,5 +163,50 @@ describe("the worker", () => {
     );
     await waitOnExecutionContext(ctx);
     expect(await response.json()).toMatchObject({ ok: true, records: 2, next: null });
+  });
+
+  it("keeps a calls row with each chained call, filterable and in order", async () => {
+    const batch = createMessageBatch<AuditEvent>(
+      "portcullis-audit",
+      [
+        { ...event("c1"), decision: "allow" as const, tool: "notes.search" },
+        { ...event("c2"), decision: "deny" as const, tool: "notes.delete", rule: "no-deleting" },
+        { ...event("c3"), decision: "allow" as const, tool: "notes.search", principal: "agent-2" },
+      ].map((body, i) => ({ id: `m${String(i)}`, timestamp: new Date(), attempts: 1, body })),
+    );
+    const ctx = createExecutionContext();
+    await worker.queue(batch, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    const store = new D1AuditStore(env.DB);
+    const query = {
+      after: null,
+      limit: 10,
+      decision: null,
+      tool: null,
+      principal: null,
+      upstream: null,
+    };
+    expect((await store.calls(query)).map((call) => call.id)).toEqual(["c3", "c2", "c1"]);
+    expect((await store.calls({ ...query, after: 1 })).map((call) => call.id)).toEqual([
+      "c2",
+      "c3",
+    ]);
+    expect(await store.calls({ ...query, decision: "deny" })).toMatchObject([
+      { id: "c2", tool: "notes.delete", rule: "no-deleting", seq: 2 },
+    ]);
+    expect(
+      (
+        await store.calls({
+          ...query,
+          tool: "notes.search",
+          principal: "agent-2",
+          upstream: "demo",
+        })
+      ).map((call) => call.id),
+    ).toEqual(["c3"]);
+    expect((await store.calls({ ...query, limit: 1 })).map((call) => call.id)).toEqual(["c3"]);
+    expect(await store.call("c1")).toMatchObject({ seq: 1, principal: "agent-1", latencyMs: 2 });
+    expect(await store.call("missing")).toBeNull();
   });
 });

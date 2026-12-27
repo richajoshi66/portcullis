@@ -4,9 +4,28 @@
  * queue's max_concurrency is 1); the unique sequence number makes a second writer fail loudly
  * instead of forking the chain.
  */
-import type { AnchorStore, AuditStore } from "../ports/audit.ts";
+import type { Appended, AnchorStore, AuditStore } from "../ports/audit.ts";
+import type { CallRow } from "../ports/calls.ts";
 import { link, verifyChain, type Anchor, type AuditRecord, type VerifyReport } from "./chain.ts";
-import type { AuditEvent } from "./event.ts";
+import type { AuditEvent, CallEvent } from "./event.ts";
+
+function callRow(seq: number, event: CallEvent): CallRow {
+  return {
+    seq,
+    id: event.id,
+    at: event.at,
+    principal: event.principal,
+    upstream: event.upstream,
+    method: event.rpc.method,
+    tool: event.tool,
+    decision: event.decision,
+    reason: event.reason,
+    rule: event.rule,
+    policyVersion: event.policyVersion,
+    status: event.status,
+    latencyMs: event.latencyMs,
+  };
+}
 
 export async function appendEvents(
   store: AuditStore,
@@ -19,10 +38,14 @@ export async function appendEvents(
   const seen = await store.existing(unique.map((event) => event.id));
   const fresh = unique.filter((event) => !seen.has(event.id));
   let head = await store.head();
-  const records: { record: AuditRecord; eventId: string }[] = [];
+  const records: Appended[] = [];
   for (const event of fresh) {
     const record = await link(head, event);
-    records.push({ record, eventId: event.id });
+    records.push({
+      record,
+      eventId: event.id,
+      call: event.type === "call" ? callRow(record.seq, event) : null,
+    });
     head = { seq: record.seq, hash: record.hash };
   }
   if (records.length > 0) {

@@ -1,0 +1,36 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Node
+node_modules/
+dist/
+coverage/
+.wrangler/
+*.tsbuildinfo
+test-results/
+playwright-report/
+
+# Python (the red-team harness)
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Benchmarks are installed or downloaded by script, never committed
+harness/.data/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

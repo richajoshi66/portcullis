@@ -1,0 +1,59 @@
+# Threat model
+
+What Portcullis defends against as of milestone 1, how, and what it does not defend against yet. Each defence names the test that shows it; a defence without one is listed as a gap.
+
+## Assets
+
+- **Upstream credentials.** The gateway holds one per MCP server.
+- **The tools behind the gateway** and the data they can read or change.
+- **The audit trail**: the record of who called what, and whether it was allowed.
+- **Tool-call arguments**, which may hold personal or secret data.
+
+## Actors
+
+| Actor | Can | Wants |
+|---|---|---|
+| An agent with a valid token | send any MCP request | do what it is asked, or what injected text tells it to |
+| A stranger on the network | reach the public endpoint | use the tools, or learn anything about them |
+| A malicious or compromised MCP server | answer requests, describe its tools | reach other upstreams, steal the client's token, mislead the agent |
+| Someone with D1 access (an operator, a leaked API token) | read and edit audit rows | hide what happened |
+
+## Defended now
+
+| Threat | Defence | Shown by |
+|---|---|---|
+| A stranger calls a tool | Every `/mcp` request needs a signed, unexpired token for this gateway's audience and issuer | `auth.test.ts`, `proxy.test.ts` |
+| A token minted for another service is replayed here | Audience must be the gateway origin or the upstream's resource URI | `auth.test.ts` |
+| Algorithm confusion (`alg: none`, HS256 signed with a public key) | One key source per deployment, a fixed algorithm list for each | `auth.test.ts`, `config.test.ts` |
+| The upstream steals or replays the client's token | The token is never forwarded; the upstream gets the gateway's credential for it alone | `proxy.test.ts` |
+| Header smuggling to the upstream (cookies, forwarding headers) or back to the client (cookies, server details) | Header allowlists in both directions | `proxy.test.ts` |
+| The upstream redirects the gateway, or its 401 leaks to the client | Redirects are not followed; upstream 3xx, 401 and 403 become 502 | `proxy.test.ts` |
+| A request routed or judged as one tool while it calls another | The body is authoritative; a 2026 request whose headers disagree with it is refused before forwarding | `protocol.test.ts`, `proxy.test.ts` |
+| Memory exhaustion by a huge body | A streamed hard stop at the size limit, with or without `Content-Length` | `proxy.test.ts` |
+| Editing, reordering or deleting audit records | Hash chain; daily anchors in a separate store detect truncation | `chain.test.ts` (property test), `writer.test.ts`, CLI tests |
+| A forked chain from concurrent writers or redelivery | One queue consumer; unique `seq` and event id in the table | `writer.test.ts`, `worker.test.ts` |
+| Arguments leaking through logs or the audit trail | Only argument names and a digest are recorded; logs never take arguments | `proxy.test.ts` (asserts the value is absent) |
+| A misconfigured deployment running open | Config refuses to load and every request gets 503; `APP_ENV` defaults to production | `config.test.ts`, `worker.test.ts` |
+
+## Not defended yet
+
+These are known, deliberate gaps for milestone 1.
+
+| Gap | Why it is open | Planned |
+|---|---|---|
+| **No policy.** Any authenticated agent may call any tool with any arguments | The policy engine is milestone 2 | CEL rules, schema validation, rate limits (milestone 2) |
+| **Prompt injection and exfiltration.** Text in a tool result can steer the agent into a harmful next call | Needs session state across calls | Session labels and the exfiltration rule (milestone 3) |
+| **Tool descriptions can change after approval** ("rug pull"), and their annotations are untrusted | Needs pinning | Tool pinning and diffs (milestone 3) |
+| **Audit is fail-open.** If the queue refuses an event, the call has already happened | Failing closed would let a queue outage stop all tools | The loss is logged as an error. Revisit with a counter and an alert |
+| **Unauthenticated requests are not audited** | There is no principal to record | Logged; a rate limit lands in milestone 2 |
+| **Records after the last anchor** can be dropped unnoticed until the next anchor | Anchors are daily | A shorter interval if it matters |
+| **Someone with both D1 and R2 access** can rewrite history consistently | Both stores share one account | Publish anchors outside the account |
+| **The argument digest is unkeyed**, so a reader of the audit log can confirm a guessed low-entropy argument | Simplicity | An HMAC with a gateway secret |
+| **2025-era server-to-client streams** (GET) and SSE responses are forwarded without inspection | Inspection of responses arrives with labels | Milestone 3 |
+| **One credential per upstream**, so the upstream cannot tell users apart | No token-exchange server on the free tier | RFC 8693 token exchange where available |
+
+## Out of scope
+
+- Compromise of Cloudflare, of the identity provider, or of the machine running the agent.
+- Denial of service beyond the body limit. Cloudflare's own protections apply; the gateway adds nothing yet.
+- Correctness of the upstream MCP servers themselves.

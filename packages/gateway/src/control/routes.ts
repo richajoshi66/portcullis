@@ -351,7 +351,7 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
       }
       // Separation of duties: whoever made the call cannot let it through.
       if (existing.principal === principal) {
-        return problem(403, "forbidden", "you cannot decide on your own call", requestId);
+        return problem(403, "own_call", "you cannot decide on your own call", requestId);
       }
       const at = new Date(deps.clock()).toISOString();
       const trimmed = typeof note === "string" && note.trim() !== "" ? note.trim() : null;

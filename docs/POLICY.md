@@ -121,7 +121,7 @@ curl -X POST https://gateway.example/api/approvals/ap_… -H "Authorization: Bea
   -H "Content-Type: application/json" -d '{"decision": "approve", "note": "expected"}'
 ```
 
-A request shows the arguments, the rule and its message, the call's labels and the session's. Its arguments are kept only until it is decided or lapses. Nobody can decide on their own call. If two people decide at once, the first wins and the other gets 409. Each decision is an audit record. See [ADR 11](adr/0011-approvals-as-single-use-grants.md).
+A request shows the arguments, the rule and its message, the call's labels and the session's. Its arguments are kept only until it is decided or lapses. Nobody can decide on their own call (403 with the problem code `own_call`). If two people decide at once, the first wins and the other gets 409. The dashboard's Approvals view is the inbox for these requests. Each decision is an audit record. See [ADR 11](adr/0011-approvals-as-single-use-grants.md).
 
 ## Before policy: the tool catalog and schemas
 

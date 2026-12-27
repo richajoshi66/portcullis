@@ -32,9 +32,12 @@ packages/gateway/          # the Cloudflare Worker
 ├── policies/starter.yaml  # a documented starting policy, compiled by the tests
 └── test/                  # unit/, and integration/ running in workerd with real D1, R2 and Queues
 packages/cli/              # `portcullis verify-audit`, offline or against a running gateway
-packages/dashboard/        # React + Vite: the live feed of calls
-├── src/api/client.ts      # the only code that calls fetch; checks every answer's shape
+packages/dashboard/        # React + Vite: the live feed, the approvals inbox, the tools view
+├── src/api/client.ts      # the only code that calls fetch; checks every answer's shape; GATEWAY
+├── src/api/usePoll.ts     # load, poll, abort on change, skip while hidden
 ├── src/feed/              # useLiveCalls.ts: cursor polling; merge.ts (pure); the views
+├── src/approvals/         # the inbox: held calls, approve or deny with a note
+├── src/tools/             # the catalog, quarantined first; diff.ts (pure) against the pinned definition
 ├── src/auth/              # the token form
 └── test/                  # jsdom, Testing Library and axe-core
 scripts/architecture.test.ts  # the canaries: one deliberately bad snippet per rule
@@ -70,7 +73,7 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 23 | Every call event in the chain has its row in `calls`, written in the same batch; the feed pages by `seq` without skipping or repeating | `writer.test.ts`, `worker.test.ts`, `control.test.ts` |
 | 24 | The dashboard calls the gateway only through `src/api/client.ts` | ESLint `fetch-only-in-client` (`no-restricted-globals`), with a canary and an allowed control |
 | 25 | Dashboard hooks follow the React rules, including complete effect dependencies | `eslint-plugin-react-hooks` recommended, `exhaustive-deps` as an error, with a canary |
-| 26 | The dashboard has no axe-core violations in the states its tests render, and shows untrusted names as text | `app.test.tsx` |
+| 26 | The dashboard has no axe-core violations in the states its tests render, and shows untrusted names, arguments and tool definitions as text | `app.test.tsx`, `views.test.tsx` |
 | 27 | A tool's first definition is pinned; a changed definition quarantines it, is withheld from every tool list the agent receives, and is pinned only by an audited approval | `pinning.test.ts`, `adapters.test.ts`, `control.test.ts` |
 | 28 | If the catalog cannot be updated, the agent gets an error, never an unchecked tool list | `integration/policy.test.ts` |
 | 29 | Taint before deliver: an answer's taints are stored in the session before any of the answer reaches the agent, or the answer is withheld | `labels.test.ts` |

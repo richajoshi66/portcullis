@@ -23,7 +23,7 @@ function fakeGateway(pages: (readonly Call[] | Error)[]) {
 
 function signedIn(fetcher: ReturnType<typeof fakeGateway>["fetcher"]) {
   sessionStorage.setItem("portcullis.token", "admin-token");
-  return render(<App fetcher={fetcher} intervalMs={20} />);
+  return render(<App api={{ calls: fetcher }} intervalMs={20} />);
 }
 
 async function noViolations(container: HTMLElement) {
@@ -36,7 +36,7 @@ describe("the dashboard", () => {
   it("asks for a token, keeps it in this tab, and opens the feed", async () => {
     const user = userEvent.setup();
     const { fetcher, requests } = fakeGateway([[call(1)]]);
-    const { container } = render(<App fetcher={fetcher} intervalMs={20} />);
+    const { container } = render(<App api={{ calls: fetcher }} intervalMs={20} />);
     await noViolations(container);
     const open = screen.getByRole("button", { name: "Open the live feed" });
     expect(open).toBeDisabled();

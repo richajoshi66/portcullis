@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "portcullis-gateway",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "vars": {
+    "APP_ENV": "local",
+    "PUBLIC_URL": "http://localhost:8787",
+    "JWT_ISSUER": "https://issuer.portcullis.local",
+    "UPSTREAMS": "{\"demo\": \"http://localhost:8788/mcp\"}",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "portcullis",
+      // Replaced at deploy time; local development and tests use a local SQLite file.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "queues": {
+    "producers": [{ "binding": "AUDIT_QUEUE", "queue": "portcullis-audit" }],
+    // One consumer at a time: the chain is appended in order by a single writer.
+    "consumers": [
+      {
+        "queue": "portcullis-audit",
+        "max_batch_size": 50,
+        "max_batch_timeout": 2,
+        "max_concurrency": 1,
+        "max_retries": 10,
+      },
+    ],
+  },
+  "r2_buckets": [{ "binding": "AUDIT_ANCHORS", "bucket_name": "portcullis-audit-anchors" }],
+  // The daily anchor, just after midnight UTC.
+  "triggers": { "crons": ["5 0 * * *"] },
+}

@@ -12,6 +12,8 @@ import type {
 } from "../../src/ports/catalog.ts";
 import type { PolicyStore, StoredPolicy } from "../../src/ports/policies.ts";
 import type { RateLimiter } from "../../src/ports/rate-limit.ts";
+import type { Sessions } from "../../src/ports/sessions.ts";
+import { taint, use, type SessionState, type Step } from "../../src/policy/session.ts";
 
 /** The audit store contract in memory, including the unique sequence and event id. */
 export class MemoryAuditStore implements AuditStore, CallLog {
@@ -205,4 +207,36 @@ export function memoryRateLimiter(clock: () => number): RateLimiter & {
     return Promise.resolve({ allowed: taken.allowed, retryAfterMs: taken.retryAfterMs });
   };
   return Object.assign(limiter, { buckets });
+}
+
+/** Sessions in memory, on the same arithmetic as the Durable Object. */
+export class MemorySessions implements Sessions {
+  readonly states = new Map<string, SessionState>();
+  /** Set to make every call fail, as an unreachable store would. */
+  failing: "labels" | "taint" | null = null;
+
+  constructor(private readonly clock: () => number) {}
+
+  private apply(key: string, step: (previous: SessionState | null) => Step): readonly string[] {
+    const next = step(this.states.get(key) ?? null);
+    if (next.store !== null) {
+      this.states.set(key, next.store);
+    }
+    return next.labels;
+  }
+
+  labels(key: string, idleMs: number): Promise<readonly string[]> {
+    if (this.failing === "labels") {
+      return Promise.reject(new Error("session store unreachable"));
+    }
+    return Promise.resolve(this.apply(key, (previous) => use(previous, this.clock(), idleMs)));
+  }
+
+  taint(key: string, taints: readonly string[], idleMs: number): Promise<void> {
+    if (this.failing === "taint") {
+      return Promise.reject(new Error("session store unreachable"));
+    }
+    this.apply(key, (previous) => taint(previous, taints, this.clock(), idleMs));
+    return Promise.resolve();
+  }
 }

@@ -7,6 +7,7 @@ import {
   MemoryAnchorStore,
   MemoryAuditStore,
   MemoryPolicyStore,
+  MemorySessions,
   MemoryToolCatalog,
   memoryRateLimiter,
 } from "./memory-stores.ts";
@@ -27,6 +28,7 @@ export interface TestDeps extends Deps {
   readonly policies: MemoryPolicyStore;
   readonly catalog: MemoryToolCatalog;
   readonly rateLimit: ReturnType<typeof memoryRateLimiter>;
+  readonly sessions: MemorySessions;
   /** Move the clock forward. */
   advance(ms: number): void;
 }
@@ -89,6 +91,7 @@ export function testDeps(
     policies,
     catalog: new MemoryToolCatalog(),
     rateLimit: memoryRateLimiter(clock),
+    sessions: new MemorySessions(clock),
     clock,
     newId: () => `id-${String(++id).padStart(8, "0")}`,
     events,

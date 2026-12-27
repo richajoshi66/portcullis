@@ -11,7 +11,8 @@ packages/gateway/          # the Cloudflare Worker
 ├── src/
 │   ├── protocol/          # mcp.ts: parse one MCP message and check it against its headers;
 │   │                      # sse.ts: event streams; tools.ts: tool lists (all pure)
-│   ├── policy/            # read, compile and evaluate policies; token-bucket arithmetic (pure)
+│   ├── policy/            # read, compile, classify and evaluate policies; token-bucket and
+│   │                      # session-label arithmetic (pure)
 │   ├── inspect/schema.ts  # check tool arguments against their input schema (pure)
 │   ├── gate/              # deciding a named call: catalog, schema, policy in force, rate limit
 │   ├── audit/             # chain.ts: hashing and verification (pure); event.ts: the record;
@@ -70,6 +71,9 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 26 | The dashboard has no axe-core violations in the states its tests render, and shows untrusted names as text | `app.test.tsx` |
 | 27 | A tool's first definition is pinned; a changed definition quarantines it, is withheld from every tool list the agent receives, and is pinned only by an audited approval | `pinning.test.ts`, `adapters.test.ts`, `control.test.ts` |
 | 28 | If the catalog cannot be updated, the agent gets an error, never an unchecked tool list | `integration/policy.test.ts` |
+| 29 | Taint before deliver: an answer's taints are stored in the session before any of the answer reaches the agent, or the answer is withheld | `labels.test.ts` |
+| 30 | A classify entry that errors, or session labels that cannot be read, deny the call; a classify condition cannot read the session | `policy.test.ts`, `labels.test.ts` |
+| 31 | A session never loses a label while calls keep coming within its idle window, nor when answers taint it concurrently | `session.test.ts` (property test), `adapters.test.ts` |
 
 ## Commands
 

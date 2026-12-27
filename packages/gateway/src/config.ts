@@ -31,6 +31,8 @@ export interface Config {
   readonly maxBodyBytes: number;
   /** How long an isolate trusts its copy of the policy and the tool catalog. */
   readonly cacheTtlMs: number;
+  /** How long a session keeps its labels without a call. */
+  readonly sessionIdleMs: number;
 }
 
 export class ConfigError extends Error {
@@ -45,6 +47,7 @@ export function isUpstreamName(name: string): boolean {
 }
 const DEFAULT_MAX_BODY_BYTES = 1 << 20;
 const DEFAULT_CACHE_SECONDS = 15;
+const DEFAULT_SESSION_IDLE_SECONDS = 3600;
 const MIN_SECRET_BYTES = 32;
 
 type Vars = Readonly<Record<string, unknown>>;
@@ -174,6 +177,18 @@ function cacheTtlMs(vars: Vars): number {
   return seconds * 1000;
 }
 
+function sessionIdleMs(vars: Vars): number {
+  const value = text(vars, "SESSION_IDLE_SECONDS");
+  if (value === null) {
+    return DEFAULT_SESSION_IDLE_SECONDS * 1000;
+  }
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 60 || seconds > 86_400) {
+    throw new ConfigError("SESSION_IDLE_SECONDS must be an integer from 60 to 86400");
+  }
+  return seconds * 1000;
+}
+
 export function loadConfig(vars: Vars): Config {
   const env = appEnv(vars);
   const publicUrl = url("PUBLIC_URL", required(vars, "PUBLIC_URL"));
@@ -184,5 +199,6 @@ export function loadConfig(vars: Vars): Config {
     upstreams: upstreams(vars, env),
     maxBodyBytes: maxBodyBytes(vars),
     cacheTtlMs: cacheTtlMs(vars),
+    sessionIdleMs: sessionIdleMs(vars),
   };
 }

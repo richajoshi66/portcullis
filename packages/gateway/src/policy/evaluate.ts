@@ -20,11 +20,21 @@ export interface CallFacts {
   readonly method: string;
   /** What the method acts on: the tool name, the resource URI or the prompt name. */
   readonly target: string;
-  /** The tool, for `tools/call`; an empty name otherwise. Labels arrive in milestone 3. */
+  /**
+   * The tool, for `tools/call`; an empty name otherwise. `labels` are the call's labels from
+   * `classify`, for every named call, tool or not.
+   */
   readonly tool: { readonly name: string; readonly labels: readonly string[] };
   /** The tool's or prompt's arguments; empty for other methods. */
   readonly args: Readonly<Record<string, unknown>>;
+  /** The labels the caller's session has gathered from earlier answers. */
+  readonly session: { readonly labels: readonly string[] };
 }
+
+/** What `classify` says about a call, or the entry that could not be evaluated. */
+export type Classification =
+  | { readonly ok: true; readonly labels: readonly string[]; readonly taints: readonly string[] }
+  | { readonly ok: false; readonly entry: string };
 
 export type Verdict =
   | { readonly effect: "allow"; readonly rule: string | null }
@@ -62,6 +72,7 @@ export function bindings(facts: CallFacts): Readonly<Record<string, unknown>> {
     target: facts.target,
     tool: toCel(facts.tool),
     args: toCel(facts.args),
+    session: toCel(facts.session),
   };
 }
 
@@ -76,6 +87,38 @@ function run(program: Program, context: Readonly<Record<string, unknown>>): unkn
     // The library reports errors as values; a throw would be a bug in it. Treat it the same.
     return FAILED;
   }
+}
+
+/**
+ * Label a call. Every entry whose condition is true contributes its labels and taints. An entry
+ * that errors fails the whole classification: a call whose labels are unknown is denied, since
+ * a missing label could be the one a deny rule looks for.
+ */
+export function classify(
+  policy: CompiledPolicy,
+  facts: Omit<CallFacts, "tool" | "session"> & { readonly tool: { readonly name: string } },
+): Classification {
+  const context = {
+    principal: toCel(facts.principal),
+    upstream: facts.upstream,
+    method: facts.method,
+    target: facts.target,
+    tool: toCel({ name: facts.tool.name }),
+    args: toCel(facts.args),
+  };
+  const labels = new Set<string>();
+  const taints = new Set<string>();
+  for (const entry of policy.classify) {
+    const matched = run(entry.when, context);
+    if (matched === FAILED || typeof matched !== "boolean") {
+      return { ok: false, entry: entry.id };
+    }
+    if (matched) {
+      entry.labels.forEach((label) => labels.add(label));
+      entry.taints.forEach((label) => taints.add(label));
+    }
+  }
+  return { ok: true, labels: [...labels].sort(), taints: [...taints].sort() };
 }
 
 export function evaluate(policy: CompiledPolicy, facts: CallFacts): Verdict {

@@ -4,15 +4,21 @@
  * 1. For a tool call, the tool must be in the catalog and not quarantined, and its arguments
  *    must match the input schema of its pinned definition. Failing any of these is a `reject`.
  * 2. A policy must be in force; without one, every call is denied.
- * 3. The policy decides. A `rate_limit` verdict takes a token from its bucket.
+ * 3. The policy's `classify` entries label the call, and the session's labels are read.
+ * 4. The policy's rules decide. A `rate_limit` verdict takes a token from its bucket.
  *
- * Everything here fails closed: no policy, a policy that does not compile, a condition that
- * errors, and a tool the gateway has never seen are all refusals.
+ * A call that passes carries its taints: the data plane adds them to the session once the
+ * upstream answers, before the answer reaches the agent.
+ *
+ * Everything here fails closed: no policy, a policy that does not compile, a condition or a
+ * classify entry that errors, session labels that cannot be read, and a tool the gateway has
+ * never seen are all refusals.
  */
 import type { Principal } from "../auth/token.ts";
 import { checkArguments } from "../inspect/schema.ts";
-import { evaluate, type CallFacts } from "../policy/evaluate.ts";
+import { classify, evaluate, type CallFacts } from "../policy/evaluate.ts";
 import type { RateLimiter } from "../ports/rate-limit.ts";
+import type { Sessions } from "../ports/sessions.ts";
 import type { NamedCall } from "../protocol/mcp.ts";
 import { readTool } from "../protocol/tools.ts";
 import type { CatalogView } from "./catalog.ts";
@@ -22,15 +28,27 @@ export interface Gate {
   readonly policies: PolicySource;
   readonly catalog: CatalogView;
   readonly rateLimit: RateLimiter;
+  readonly sessions: Sessions;
+  readonly sessionIdleMs: number;
 }
 
-export interface Passed {
+/** What the gateway knew of the call's labels when it decided. */
+export interface Labelled {
+  /** The call's labels, from `classify`. */
+  readonly labels: readonly string[];
+  /** The session's labels when the call was decided. */
+  readonly sessionLabels: readonly string[];
+}
+
+export interface Passed extends Labelled {
   readonly pass: true;
   readonly policyVersion: number;
   readonly rule: string | null;
+  /** Labels to add to the session once the upstream answers. */
+  readonly taints: readonly string[];
 }
 
-export interface Refused {
+export interface Refused extends Labelled {
   readonly pass: false;
   readonly decision: "deny" | "rate_limited" | "reject";
   /** For the audit record: short and free of argument values. */
@@ -46,7 +64,9 @@ function refused(
   decision: Refused["decision"],
   reason: string,
   message: string,
-  extra: Partial<Pick<Refused, "policyVersion" | "rule" | "retryAfterSeconds">> = {},
+  extra: Partial<
+    Pick<Refused, "policyVersion" | "rule" | "retryAfterSeconds" | "labels" | "sessionLabels">
+  > = {},
 ): Refused {
   return {
     pass: false,
@@ -56,6 +76,8 @@ function refused(
     policyVersion: extra.policyVersion ?? null,
     rule: extra.rule ?? null,
     retryAfterSeconds: extra.retryAfterSeconds ?? null,
+    labels: extra.labels ?? [],
+    sessionLabels: extra.sessionLabels ?? [],
   };
 }
 
@@ -64,6 +86,7 @@ export async function decide(
   principal: Principal,
   upstream: string,
   call: NamedCall,
+  sessionKey: string,
 ): Promise<Passed | Refused> {
   const isTool = call.method === "tools/call";
   if (isTool) {
@@ -113,22 +136,49 @@ export async function decide(
     );
   }
   const { policy } = active;
-  const facts: CallFacts = {
+  const version = policy.version;
+  const about = {
     principal: { subject: principal.subject, roles: principal.roles },
     upstream,
     method: call.method,
     target: call.target,
-    tool: { name: isTool ? call.target : "", labels: [] },
     args: call.arguments,
   };
+  const toolName = isTool ? call.target : "";
+  const classified = classify(policy, { ...about, tool: { name: toolName } });
+  if (!classified.ok) {
+    return refused(
+      "deny",
+      "classify-error",
+      `Portcullis denied this call: classify entry "${classified.entry}" could not be evaluated for it.`,
+      { policyVersion: version, rule: classified.entry },
+    );
+  }
+  const { labels, taints } = classified;
+  let sessionLabels: readonly string[];
+  try {
+    sessionLabels = await gate.sessions.labels(sessionKey, gate.sessionIdleMs);
+  } catch {
+    return refused(
+      "deny",
+      "session-unavailable",
+      "Portcullis denied this call: the session's labels could not be read. Try again shortly.",
+      { policyVersion: version, labels },
+    );
+  }
+  const facts: CallFacts = {
+    ...about,
+    tool: { name: toolName, labels },
+    session: { labels: sessionLabels },
+  };
   const verdict = evaluate(policy, facts);
-  const version = policy.version;
+  const seen = { labels, sessionLabels };
 
   if (verdict.effect === "allow") {
-    return { pass: true, policyVersion: version, rule: verdict.rule };
+    return { pass: true, policyVersion: version, rule: verdict.rule, taints, ...seen };
   }
   if (verdict.effect === "deny") {
-    const ids = { policyVersion: version, rule: verdict.rule };
+    const ids = { policyVersion: version, rule: verdict.rule, ...seen };
     if (verdict.cause === "default") {
       return refused("deny", "default", "Portcullis denied this call: no rule allows it.", ids);
     }
@@ -150,13 +200,13 @@ export async function decide(
   }
   const taken = await gate.rateLimit(verdict.bucket, verdict.limit);
   if (taken.allowed) {
-    return { pass: true, policyVersion: version, rule: verdict.rule };
+    return { pass: true, policyVersion: version, rule: verdict.rule, taints, ...seen };
   }
   const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
   return refused(
     "rate_limited",
     "rate-limited",
     `Portcullis rate-limited this call (rule "${verdict.rule}"). Try again in ${String(seconds)} s.`,
-    { policyVersion: version, rule: verdict.rule, retryAfterSeconds: seconds },
+    { policyVersion: version, rule: verdict.rule, retryAfterSeconds: seconds, ...seen },
   );
 }

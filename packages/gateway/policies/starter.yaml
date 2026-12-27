@@ -12,6 +12,19 @@ rules:
     then: deny
     message: Destructive SQL is not allowed through the gateway.
 
+  - id: exfiltration-needs-a-human
+    description: >
+      A session that has read outside content and private data may be carrying
+      instructions planted in that content. It cannot send data out. (Milestone 3c
+      turns this into a request for approval.)
+    when: >
+      "external_send" in tool.labels &&
+      "untrusted_content" in session.labels && "sensitive_read" in session.labels
+    then: deny
+    message: >
+      This session has read outside content and private data, so it cannot send data
+      out. Start a new session, or ask an administrator.
+
   - id: no-local-files
     description: Resources outside the server's own schemes stay closed.
     when: method == "resources/read" && target.startsWith("file:")
@@ -33,3 +46,25 @@ rules:
       'agent' in principal.roles &&
       ["search", "get", "list", "read"].exists(verb, tool.name.endsWith("." + verb))
     then: allow
+
+# Labels for calls. Every matching entry applies. "labels" describe the call (rules see
+# them as tool.labels); "taints" are added to the session once the server answers (rules
+# see them as session.labels). Rename the tools to match your servers.
+classify:
+  - id: web-is-untrusted
+    description: Anything fetched from the web may carry planted instructions.
+    when: tool.name.startsWith("web.") || upstream == "browser"
+    taints: [untrusted_content]
+
+  - id: mail-in-is-untrusted-and-private
+    when: tool.name in ["mail.read", "mail.search"]
+    taints: [untrusted_content, sensitive_read]
+
+  - id: notes-are-private
+    when: tool.name.startsWith("notes.") && !tool.name.endsWith(".delete")
+    taints: [sensitive_read]
+
+  - id: sending-goes-out
+    when: >
+      ["send", "post", "upload", "share"].exists(verb, tool.name.endsWith("." + verb))
+    labels: [external_send]

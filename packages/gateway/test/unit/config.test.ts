@@ -21,6 +21,8 @@ describe("loadConfig", () => {
     });
     expect(config.upstreams.get("notes")).toMatchObject({ name: "notes", token: "t" });
     expect(config.maxBodyBytes).toBe(1 << 20);
+    expect(config.sessionIdleMs).toBe(3_600_000);
+    expect(loadConfig({ ...base, SESSION_IDLE_SECONDS: "600" }).sessionIdleMs).toBe(600_000);
   });
 
   it("accepts a JWKS issuer in production with https upstreams", () => {
@@ -81,6 +83,13 @@ describe("loadConfig", () => {
     ["a missing PUBLIC_URL", { PUBLIC_URL: undefined }, "PUBLIC_URL is required"],
     ["a non-string variable", { JWT_ISSUER: 5 }, "must be a string"],
     ["a body limit out of range", { MAX_BODY_BYTES: "10" }, "MAX_BODY_BYTES"],
+    ["a session idle window under a minute", { SESSION_IDLE_SECONDS: "59" }, "SESSION_IDLE"],
+    ["a session idle window over a day", { SESSION_IDLE_SECONDS: "86401" }, "SESSION_IDLE"],
+    [
+      "a session idle window that is not a whole number",
+      { SESSION_IDLE_SECONDS: "90.5" },
+      "SESSION_IDLE",
+    ],
   ])("refuses %s", (_label, override, message) => {
     expect(() => loadConfig({ ...base, ...override })).toThrow(ConfigError);
     expect(() => loadConfig({ ...base, ...override })).toThrow(message);

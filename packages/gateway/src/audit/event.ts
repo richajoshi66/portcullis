@@ -39,6 +39,14 @@ export interface CallEvent {
   readonly policyVersion: number | null;
   /** The rule that decided, when one did. */
   readonly rule: string | null;
+  /** The caller's `Portcullis-Session` value, if it sent one. */
+  readonly session: string | null;
+  /** The call's labels, from the policy's `classify` entries. */
+  readonly labels: readonly string[];
+  /** The session's labels when the call was decided. */
+  readonly sessionLabels: readonly string[];
+  /** Labels this call's answer added to the session. */
+  readonly taints: readonly string[];
   readonly status: number;
   readonly latencyMs: number;
 }

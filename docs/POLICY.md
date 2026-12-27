@@ -1,6 +1,6 @@
 # Writing policies
 
-A policy decides what agents may do through the gateway. It is a YAML document with a default and an ordered list of rules; each rule's condition is written in [CEL](https://cel.dev), the expression language Kubernetes admission control and Google Cloud IAM use.
+A policy decides what agents may do through the gateway. It is a YAML document with a default, an ordered list of rules and, optionally, `classify` entries that label calls. Each condition is written in [CEL](https://cel.dev), the expression language Kubernetes admission control and Google Cloud IAM use.
 
 A worked example lives in [`packages/gateway/policies/starter.yaml`](../packages/gateway/policies/starter.yaml). The tests compile it and check the decisions its comments promise.
 
@@ -21,9 +21,17 @@ rules:
     then: rate_limit
     limit: { requests: 60, per: 1m }   # per: seconds (s), minutes (m) or hours (h), up to 24h
     key: principal.subject             # optional CEL string naming the bucket; this is the default
+
+classify:                              # optional; see "Labels and sessions"
+  - id: web-is-untrusted
+    when: tool.name.startsWith("web.")
+    taints: [untrusted_content]        # added to the session once the server answers
+  - id: mail-sends-out
+    when: tool.name == "mail.send"
+    labels: [external_send]            # describe the call itself
 ```
 
-Limits: 64 KiB of text, 200 rules, 2,000 characters per condition. YAML aliases are refused.
+Limits: 64 KiB of text, 200 rules, 200 classify entries, 16 labels per entry, 2,000 characters per condition. Labels are lowercase letters, digits and `_`, starting with a letter. YAML aliases are refused.
 
 ## What a rule decides
 
@@ -49,8 +57,9 @@ A rate-limited call is not counted against later rules: the `rate_limit` rule de
 | `method` | string | `tools/call`, `resources/read` or `prompts/get` |
 | `target` | string | The tool name, the resource URI or the prompt name |
 | `tool.name` | string | The tool name for `tools/call`; empty otherwise |
-| `tool.labels` | list of strings | Empty until milestone 3 |
+| `tool.labels` | list of strings | The call's labels from `classify`, for every named call (tool or not) |
 | `args` | map | The tool's or prompt's arguments; empty for resources |
+| `session.labels` | list of strings | The labels the caller's session has gathered; rules only, not `classify` |
 
 Arguments arrive as JSON, so numbers are CEL doubles and `args.limit <= 10` compares as you would expect. CEL's standard functions are available (`size`, `contains`, `startsWith`, `endsWith`, `matches` with RE2 syntax, `exists`, `all`, `exists_one`, `map`, `filter`, `has`), plus the strings extension (`lowerAscii`, `upperAscii`, `trim`, `replace`, `split`, `substring`, `indexOf`, `join`, `format`).
 
@@ -58,8 +67,33 @@ Arguments arrive as JSON, so numbers are CEL doubles and `args.limit <= 10` comp
 
 - **A condition that errors denies the call**, whatever its rule would have decided. Reading a field that is absent is an error, so guard optional arguments with `has(args.x)`. CEL's `&&` and `||` absorb an error when the other side settles the answer: `tool.name == "db.query" && args.sql.matches(...)` is simply false for other tools.
 - A condition that yields something other than a boolean denies too, as does a `key` that is not a string.
+- **A classify entry that errors denies the call**, and so does a session whose labels cannot be read.
 - **With no policy stored, every call is denied.** A fresh deployment needs a policy before agents can call tools.
 - Unknown variables and functions are caught when the policy is saved, not when a call arrives: `principle.roles` or `args.sql.shout()` makes the save fail with the rule's path.
+
+## Labels and sessions
+
+Some calls are dangerous because of what came before them. A session that has read a web page (which may carry planted instructions) and private notes should not be able to send data out, whatever the page said. Labels let a rule say exactly that:
+
+```yaml
+rules:
+  - id: exfiltration-needs-a-human
+    when: >
+      "external_send" in tool.labels &&
+      "untrusted_content" in session.labels && "sensitive_read" in session.labels
+    then: deny
+```
+
+**Classify.** Before the rules run, every `classify` entry is evaluated, and every entry whose condition is true applies. Classify is not first-match like rules. Its conditions can use everything a rule can, except `session`, and `tool` has only its name there. An entry contributes:
+
+- `labels`: what the call is, such as `external_send`. Rules see them as `tool.labels`.
+- `taints`: what the call's answer brings into the session, such as `untrusted_content` or `sensitive_read`. They are added to the session **once the server has answered, before any of the answer reaches the agent**, so every later call is decided with them in force. If they cannot be stored, the answer is withheld.
+
+If a classify condition errors, the call is denied: a missing label could be the one a deny rule looks for.
+
+**Sessions.** A session is the caller's token subject plus the value of the `Portcullis-Session` request header, if the client sends one (1 to 128 letters, digits, `.`, `_`, `:` or `-`). Clients that run several conversations should send one id per conversation. Without the header, all of a caller's calls share one session, so labels from one conversation affect the others, which is the safe direction. A session's labels only grow, and they all end once it has gone `SESSION_IDLE_SECONDS` without a call (3600 by default; labels may last up to a minute longer, never shorter). If the labels cannot be read, the call is denied.
+
+Every call's audit record holds its session id, its labels, the session's labels when it was decided, and the taints its answer added. See [ADR 10](adr/0010-session-labels-taint-before-deliver.md).
 
 ## Before policy: the tool catalog and schemas
 

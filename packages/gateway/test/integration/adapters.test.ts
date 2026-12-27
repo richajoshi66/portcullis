@@ -1,5 +1,10 @@
 /** The milestone 2 adapters against real local bindings: D1 for policies and tools, a Durable Object for buckets. */
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -7,6 +12,8 @@ import worker from "../../src/index.ts";
 import { D1PolicyStore } from "../../src/ports/cloudflare/d1-policy-store.ts";
 import { D1ToolCatalog } from "../../src/ports/cloudflare/d1-tool-catalog.ts";
 import { durableRateLimiter } from "../../src/ports/cloudflare/rate-limiter.ts";
+import { durableSessions } from "../../src/ports/cloudflare/session-store.ts";
+import { SEEN_GRAIN_MS } from "../../src/policy/session.ts";
 import { token } from "../support/tokens.ts";
 
 beforeEach(async () => {
@@ -129,6 +136,40 @@ describe("the D1 tool catalog", () => {
     });
     const [again] = await catalog.record("demo", [tool("search", "b")], DAY3);
     expect(again?.status).toBe("active");
+  });
+});
+
+describe("the session store", () => {
+  const HOUR = 3_600_000;
+
+  it("grows one session's labels from concurrent answers without losing any", async () => {
+    const sessions = durableSessions(env.SESSIONS);
+    const key = `agent-1\n${crypto.randomUUID()}`;
+    expect(await sessions.labels(key, HOUR)).toEqual([]);
+    await Promise.all([
+      sessions.taint(key, ["untrusted_content"], HOUR),
+      sessions.taint(key, ["sensitive_read"], HOUR),
+      sessions.taint(key, ["untrusted_content", "x"], HOUR),
+    ]);
+    expect(await sessions.labels(key, HOUR)).toEqual(["sensitive_read", "untrusted_content", "x"]);
+    expect(await sessions.labels(`${key}-other`, HOUR)).toEqual([]);
+  });
+
+  it("keeps a live session at its alarm and deletes an expired one", async () => {
+    const sessions = durableSessions(env.SESSIONS);
+    const key = `agent-1\n${crypto.randomUUID()}`;
+    const stub = env.SESSIONS.get(env.SESSIONS.idFromName(key));
+    await sessions.taint(key, ["a"], HOUR);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await sessions.labels(key, HOUR)).toEqual(["a"]);
+    // An idle window already over: the next call starts afresh and the alarm clears storage.
+    expect(await sessions.labels(key, -SEEN_GRAIN_MS - 10_000)).toEqual([]);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const left = await runInDurableObject(
+      stub,
+      async (_instance, state) => (await state.storage.list()).size,
+    );
+    expect(left).toBe(0);
   });
 });
 

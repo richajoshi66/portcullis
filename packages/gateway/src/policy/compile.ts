@@ -12,8 +12,22 @@ import { strings } from "@bufbuild/cel/ext";
 
 import { readPolicy, type Effect, type Limit, type PolicyIssue, type Read } from "./document.ts";
 
-/** The names a condition can use. `docs/POLICY.md` describes each. */
-export const VARIABLES = ["principal", "upstream", "method", "target", "tool", "args"] as const;
+/** The names a rule's condition can use. `docs/POLICY.md` describes each. */
+export const VARIABLES = [
+  "principal",
+  "upstream",
+  "method",
+  "target",
+  "tool",
+  "args",
+  "session",
+] as const;
+
+/**
+ * The names a classify condition can use. Not `session`: what a call is must not depend on what
+ * came before it. `tool` has only its name here, since labels are what classify decides.
+ */
+export const CLASSIFY_VARIABLES = VARIABLES.filter((name) => name !== "session");
 
 /** Operators the planner implements itself rather than through the function registry. */
 const PLANNER_OPERATORS = new Set(["_&&_", "_||_", "_?_:_", "_[_]", "@not_strictly_false"]);
@@ -31,10 +45,18 @@ export interface CompiledRule {
   readonly key: Program | null;
 }
 
+export interface CompiledClassify {
+  readonly id: string;
+  readonly labels: readonly string[];
+  readonly taints: readonly string[];
+  readonly when: Program;
+}
+
 export interface CompiledPolicy {
   readonly version: number;
   readonly default: "allow" | "deny";
   readonly rules: readonly CompiledRule[];
+  readonly classify: readonly CompiledClassify[];
 }
 
 /** The parts of a parsed CEL expression the checks walk. */
@@ -82,9 +104,8 @@ function isNode(value: unknown): value is Node {
 }
 
 /** Every problem in one expression: unknown variables, unknown functions, message literals. */
-function checkExpression(root: Node): string[] {
+function checkExpression(root: Node, known: ReadonlySet<string>): string[] {
   const problems = new Set<string>();
-  const known = new Set<string>(VARIABLES);
   const visit = (node: Node | undefined, bound: ReadonlySet<string>): void => {
     if (node === undefined) {
       return;
@@ -148,7 +169,15 @@ function checkExpression(root: Node): string[] {
   return [...problems];
 }
 
-function compileExpression(source: string, path: string, issues: PolicyIssue[]): Program | null {
+const RULE_NAMES: ReadonlySet<string> = new Set(VARIABLES);
+const CLASSIFY_NAMES: ReadonlySet<string> = new Set(CLASSIFY_VARIABLES);
+
+function compileExpression(
+  source: string,
+  path: string,
+  issues: PolicyIssue[],
+  known: ReadonlySet<string> = RULE_NAMES,
+): Program | null {
   let parsed: ReturnType<typeof parse>;
   try {
     parsed = parse(source);
@@ -159,7 +188,7 @@ function compileExpression(source: string, path: string, issues: PolicyIssue[]):
     });
     return null;
   }
-  const problems = checkExpression(parsed.expr as unknown as Node);
+  const problems = checkExpression(parsed.expr as unknown as Node, known);
   if (problems.length > 0) {
     issues.push(...problems.map((message) => ({ path, message })));
     return null;
@@ -190,8 +219,20 @@ export function compilePolicy(text: string, version: number): Read<CompiledPolic
       });
     }
   });
+  const classify: CompiledClassify[] = [];
+  read.value.classify.forEach((entry, index) => {
+    const when = compileExpression(
+      entry.when,
+      `/classify/${String(index)}/when`,
+      issues,
+      CLASSIFY_NAMES,
+    );
+    if (when !== null) {
+      classify.push({ id: entry.id, labels: entry.labels, taints: entry.taints, when });
+    }
+  });
   if (issues.length > 0) {
     return { ok: false, issues };
   }
-  return { ok: true, value: { version, default: read.value.default, rules } };
+  return { ok: true, value: { version, default: read.value.default, rules, classify } };
 }

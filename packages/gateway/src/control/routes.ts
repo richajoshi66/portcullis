@@ -1,14 +1,24 @@
 /**
- * Control plane, `/api/*`: read and verify the audit chain. Callers need the admin role.
+ * Control plane, `/api/*`: read and replace the policy, list the tool catalog, read and verify
+ * the audit chain. Callers need the admin role.
  * Verification here is bounded per request (the Workers free plan allows 10 ms of CPU); the
  * command-line verifier pages through the whole chain on its own machine.
  */
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 
+import { sha256Hex } from "../audit/chain.ts";
+import type { PolicyEvent } from "../audit/event.ts";
 import { verifyWindow } from "../audit/writer.ts";
 import { AuthError, type Principal } from "../auth/token.ts";
 import { problem, requestIdFor } from "../core/http.ts";
 import type { Deps } from "../deps.ts";
+import type { Gate } from "../gate/decide.ts";
+import { log } from "../core/log.ts";
+import { compilePolicy } from "../policy/compile.ts";
+import { MAX_POLICY_BYTES } from "../policy/document.ts";
+
+const POLICY_MEDIA = /^(application\/(x-)?yaml|text\/(x-)?yaml|text\/plain)\s*(;|$)/i;
 
 const MAX_RECORDS_PAGE = 500;
 const MAX_VERIFY_WINDOW = 1000;
@@ -25,7 +35,7 @@ function nonNegativeInt(value: string | undefined, fallback: number, max: number
   return Math.min(Number(value), max);
 }
 
-export function controlRoutes(deps: Deps): Hono<Env> {
+export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
   const api = new Hono<Env>();
 
   api.use(async (c, next) => {
@@ -48,6 +58,97 @@ export function controlRoutes(deps: Deps): Hono<Env> {
     c.set("principal", principal);
     await next();
     c.header("x-request-id", requestId);
+  });
+
+  api.get("/policies", async (c) => {
+    const stored = await deps.policies.latest();
+    if (stored === null) {
+      return problem(
+        404,
+        "no_policy",
+        "no policy has been set; every call is denied",
+        c.get("requestId"),
+      );
+    }
+    return c.json(stored);
+  });
+
+  api.put(
+    "/policies",
+    bodyLimit({
+      maxSize: MAX_POLICY_BYTES,
+      onError: (c) =>
+        problem(
+          413,
+          "too_large",
+          `a policy is at most ${String(MAX_POLICY_BYTES)} bytes`,
+          c.get("requestId") as string,
+        ),
+    }),
+    async (c) => {
+      const requestId = c.get("requestId");
+      if (!POLICY_MEDIA.test(c.req.header("content-type") ?? "")) {
+        return problem(
+          415,
+          "unsupported_media_type",
+          "send the policy as application/yaml",
+          requestId,
+        );
+      }
+      const source = await c.req.text();
+      // Compile before storing: a policy that would not compile is never in force.
+      const checked = compilePolicy(source, 0);
+      if (!checked.ok) {
+        return c.json(
+          {
+            error: {
+              code: "invalid_policy",
+              message: `the policy has ${String(checked.issues.length)} problem(s)`,
+              request_id: requestId,
+            },
+            issues: checked.issues,
+          },
+          422,
+          { "x-request-id": requestId },
+        );
+      }
+      const principal = c.get("principal");
+      const stored = await deps.policies.save({
+        source,
+        digest: await sha256Hex(source),
+        createdAt: new Date(deps.clock()).toISOString(),
+        createdBy: principal.subject,
+      });
+      gate.policies.replaced({ ...checked.value, version: stored.version });
+      const event: PolicyEvent = {
+        v: 1,
+        type: "policy",
+        id: deps.newId(),
+        at: stored.createdAt,
+        requestId,
+        principal: principal.subject,
+        version: stored.version,
+        digest: stored.digest,
+      };
+      try {
+        await deps.audit(event);
+      } catch (error) {
+        log("error", "policy change not queued for audit", {
+          requestId,
+          version: stored.version,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return c.json(
+        { version: stored.version, digest: stored.digest, createdAt: stored.createdAt },
+        201,
+      );
+    },
+  );
+
+  api.get("/tools", async (c) => {
+    const upstream = c.req.query("upstream") ?? null;
+    return c.json({ tools: await gate.catalog.list(upstream) });
   });
 
   api.get("/audit/records", async (c) => {

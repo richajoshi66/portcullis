@@ -13,6 +13,9 @@ import { problem } from "./core/http.ts";
 import { log } from "./core/log.ts";
 import type { Deps } from "./deps.ts";
 import { D1AuditStore } from "./ports/cloudflare/d1-audit-store.ts";
+import { D1PolicyStore } from "./ports/cloudflare/d1-policy-store.ts";
+import { D1ToolCatalog } from "./ports/cloudflare/d1-tool-catalog.ts";
+import { durableRateLimiter, type RateLimiterObject } from "./ports/cloudflare/rate-limiter.ts";
 import { queueSink } from "./ports/cloudflare/queue-sink.ts";
 import { R2AnchorStore } from "./ports/cloudflare/r2-anchor-store.ts";
 
@@ -20,8 +23,11 @@ export interface Env {
   readonly DB: D1Database;
   readonly AUDIT_QUEUE: Queue<AuditEvent>;
   readonly AUDIT_ANCHORS: R2Bucket;
+  readonly RATE_LIMITER: DurableObjectNamespace<RateLimiterObject>;
   readonly [variable: string]: unknown;
 }
+
+export { RateLimiterObject } from "./ports/cloudflare/rate-limiter.ts";
 
 let built: { readonly env: Env; readonly deps: Deps; readonly app: Hono } | undefined;
 
@@ -34,6 +40,9 @@ function depsFor(env: Env): Deps {
     audit: queueSink(env.AUDIT_QUEUE),
     store: new D1AuditStore(env.DB),
     anchors: new R2AnchorStore(env.AUDIT_ANCHORS),
+    policies: new D1PolicyStore(env.DB),
+    catalog: new D1ToolCatalog(env.DB),
+    rateLimit: durableRateLimiter(env.RATE_LIMITER),
     clock: () => Date.now(),
     newId: () => crypto.randomUUID(),
   };

@@ -29,6 +29,8 @@ export interface Config {
   readonly auth: AuthConfig;
   readonly upstreams: ReadonlyMap<string, UpstreamConfig>;
   readonly maxBodyBytes: number;
+  /** How long an isolate trusts its copy of the policy and the tool catalog. */
+  readonly cacheTtlMs: number;
 }
 
 export class ConfigError extends Error {
@@ -42,6 +44,7 @@ export function isUpstreamName(name: string): boolean {
   return UPSTREAM_NAME.test(name);
 }
 const DEFAULT_MAX_BODY_BYTES = 1 << 20;
+const DEFAULT_CACHE_SECONDS = 15;
 const MIN_SECRET_BYTES = 32;
 
 type Vars = Readonly<Record<string, unknown>>;
@@ -159,6 +162,18 @@ function maxBodyBytes(vars: Vars): number {
   return bytes;
 }
 
+function cacheTtlMs(vars: Vars): number {
+  const value = text(vars, "CACHE_SECONDS");
+  if (value === null) {
+    return DEFAULT_CACHE_SECONDS * 1000;
+  }
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 300) {
+    throw new ConfigError("CACHE_SECONDS must be an integer from 0 to 300");
+  }
+  return seconds * 1000;
+}
+
 export function loadConfig(vars: Vars): Config {
   const env = appEnv(vars);
   const publicUrl = url("PUBLIC_URL", required(vars, "PUBLIC_URL"));
@@ -168,5 +183,6 @@ export function loadConfig(vars: Vars): Config {
     auth: auth(vars, env, publicUrl),
     upstreams: upstreams(vars, env),
     maxBodyBytes: maxBodyBytes(vars),
+    cacheTtlMs: cacheTtlMs(vars),
   };
 }

@@ -1,5 +1,10 @@
 import type { Anchor, AuditRecord, ChainHead } from "../../src/audit/chain.ts";
+import { takeToken, type Bucket } from "../../src/policy/bucket.ts";
+import type { Limit } from "../../src/policy/document.ts";
 import type { AnchorStore, AuditStore } from "../../src/ports/audit.ts";
+import type { ObservedTool, ToolCatalog, ToolEntry } from "../../src/ports/catalog.ts";
+import type { PolicyStore, StoredPolicy } from "../../src/ports/policies.ts";
+import type { RateLimiter } from "../../src/ports/rate-limit.ts";
 
 /** The audit store contract in memory, including the unique sequence and event id. */
 export class MemoryAuditStore implements AuditStore {
@@ -57,4 +62,58 @@ export class MemoryAnchorStore implements AnchorStore {
   list(): Promise<readonly Anchor[]> {
     return Promise.resolve([...this.anchors].sort((a, b) => a.seq - b.seq));
   }
+}
+
+/** Policy versions in memory, numbered from 1 like the D1 table. */
+export class MemoryPolicyStore implements PolicyStore {
+  readonly versions: StoredPolicy[] = [];
+
+  latest(): Promise<StoredPolicy | null> {
+    return Promise.resolve(this.versions.at(-1) ?? null);
+  }
+
+  save(policy: Omit<StoredPolicy, "version">): Promise<StoredPolicy> {
+    const stored = { ...policy, version: this.versions.length + 1 };
+    this.versions.push(stored);
+    return Promise.resolve(stored);
+  }
+}
+
+/** The tool catalog in memory, keeping each tool's first-seen time as the D1 upsert does. */
+export class MemoryToolCatalog implements ToolCatalog {
+  readonly tools = new Map<string, ToolEntry>();
+  lookups = 0;
+
+  find(upstream: string, name: string): Promise<ToolEntry | null> {
+    this.lookups += 1;
+    return Promise.resolve(this.tools.get(`${upstream}\n${name}`) ?? null);
+  }
+
+  record(tools: readonly ObservedTool[], at: string): Promise<void> {
+    for (const tool of tools) {
+      const key = `${tool.upstream}\n${tool.name}`;
+      const firstSeen = this.tools.get(key)?.firstSeen ?? at;
+      this.tools.set(key, { ...tool, firstSeen, lastSeen: at });
+    }
+    return Promise.resolve();
+  }
+
+  list(upstream: string | null): Promise<readonly ToolEntry[]> {
+    return Promise.resolve(
+      [...this.tools.values()].filter((tool) => upstream === null || tool.upstream === upstream),
+    );
+  }
+}
+
+/** Token buckets in memory, on the given clock. */
+export function memoryRateLimiter(clock: () => number): RateLimiter & {
+  readonly buckets: Map<string, Bucket>;
+} {
+  const buckets = new Map<string, Bucket>();
+  const limiter = (bucket: string, limit: Limit) => {
+    const taken = takeToken(buckets.get(bucket) ?? null, limit, clock());
+    buckets.set(bucket, taken.bucket);
+    return Promise.resolve({ allowed: taken.allowed, retryAfterMs: taken.retryAfterMs });
+  };
+  return Object.assign(limiter, { buckets });
 }

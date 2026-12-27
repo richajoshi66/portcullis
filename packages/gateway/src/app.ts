@@ -5,10 +5,24 @@ import { problem, requestIdFor } from "./core/http.ts";
 import { log } from "./core/log.ts";
 import { controlRoutes } from "./control/routes.ts";
 import type { Deps } from "./deps.ts";
+import { CatalogView } from "./gate/catalog.ts";
+import type { Gate } from "./gate/decide.ts";
+import { PolicySource } from "./gate/policy-source.ts";
 import { handleMcp, resourceUri } from "./proxy/data-plane.ts";
+
+/** The decision pipeline, with its per-isolate caches. Built once per app, so once per isolate. */
+export function createGate(deps: Deps): Gate {
+  const ttl = deps.config.cacheTtlMs;
+  return {
+    policies: new PolicySource(deps.policies, ttl, deps.clock),
+    catalog: new CatalogView(deps.catalog, ttl, deps.clock),
+    rateLimit: deps.rateLimit,
+  };
+}
 
 export function createApp(deps: Deps): Hono {
   const app = new Hono();
+  const gate = createGate(deps);
 
   app.get("/health", (c) => c.json({ status: "ok" }));
 
@@ -27,12 +41,12 @@ export function createApp(deps: Deps): Hono {
   });
 
   app.on(["POST", "GET", "DELETE", "PUT", "PATCH"], "/mcp/:upstream", (c) =>
-    handleMcp(deps, c.req.param("upstream"), c.req.raw, (work) => {
+    handleMcp(deps, gate, c.req.param("upstream"), c.req.raw, (work) => {
       c.executionCtx.waitUntil(work);
     }),
   );
 
-  app.route("/api", controlRoutes(deps));
+  app.route("/api", controlRoutes(deps, gate));
 
   app.notFound((c) =>
     problem(

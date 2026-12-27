@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { createApp } from "../../src/app.ts";
 import { appendEvents } from "../../src/audit/writer.ts";
-import type { AuditEvent } from "../../src/audit/event.ts";
+import type { CallEvent } from "../../src/audit/event.ts";
 import { testDeps, type TestDeps } from "../support/deps.ts";
 import { token, TEST_PUBLIC_URL } from "../support/tokens.ts";
 import { demoUpstream } from "../support/upstream.ts";
@@ -21,9 +21,10 @@ async function get(deps: TestDeps, path: string, bearer: string | null) {
   );
 }
 
-function events(n: number): AuditEvent[] {
+function events(n: number): CallEvent[] {
   return Array.from({ length: n }, (_, i) => ({
     v: 1,
+    type: "call",
     id: `e${String(i)}`,
     at: "2027-01-04T09:00:00.000Z",
     requestId: `r${String(i)}`,
@@ -37,6 +38,8 @@ function events(n: number): AuditEvent[] {
     argsDigest: null,
     decision: "allow",
     reason: null,
+    policyVersion: null,
+    rule: null,
     status: 200,
     latencyMs: 1,
   }));
@@ -111,5 +114,155 @@ describe("the public surface", () => {
     const response = await get(failing, "/api/audit/records", "x");
     expect(response.status).toBe(500);
     expect(await response.json()).toMatchObject({ error: { code: "internal_error" } });
+  });
+});
+
+describe("managing the policy", () => {
+  const send = async (
+    deps: TestDeps,
+    body: string,
+    headers: Record<string, string> = { "content-type": "application/yaml" },
+    bearer?: string,
+  ) => {
+    const app = createApp(deps);
+    return app.fetch(
+      new Request(new URL("/api/policies", TEST_PUBLIC_URL), {
+        method: "PUT",
+        headers: { authorization: `Bearer ${bearer ?? (await token(ADMIN))}`, ...headers },
+        body,
+      }),
+      {},
+      createExecutionContext(),
+    );
+  };
+  const VALID =
+    "default: deny\nrules:\n  - { id: readers, when: \"'reader' in principal.roles\", then: allow }\n";
+
+  it("stores a compiled policy as the next version, and audits who changed it", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    const response = await send(deps, VALID);
+    expect(response.status).toBe(201);
+    const body = await response.json<{ version: number; digest: string; createdAt: string }>();
+    expect(body.version).toBe(2);
+    expect(body.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(deps.policyEvents).toEqual([
+      {
+        v: 1,
+        type: "policy",
+        id: expect.any(String) as string,
+        at: body.createdAt,
+        requestId: expect.any(String) as string,
+        principal: "agent-1",
+        version: 2,
+        digest: body.digest,
+      },
+    ]);
+    const current = await (await get(deps, "/api/policies", await token(ADMIN))).json();
+    expect(current).toMatchObject({ version: 2, source: VALID, createdBy: "agent-1" });
+  });
+
+  it("refuses a policy that does not compile, listing every problem, and stores nothing", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    const response = await send(
+      deps,
+      "default: deny\nrules:\n  - { id: a, when: 'principle.x', then: allow }\n  - { id: b, when: 'nope()', then: deny }\n",
+    );
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      error: { code: "invalid_policy", message: "the policy has 2 problem(s)" },
+      issues: [
+        { path: "/rules/0/when", message: 'unknown variable "principle"' },
+        { path: "/rules/1/when", message: 'unknown function "nope"' },
+      ],
+    });
+    expect(deps.policies.versions).toHaveLength(1);
+    expect(deps.policyEvents).toEqual([]);
+  });
+
+  it("takes effect on this isolate at once, whatever the cache lifetime", async () => {
+    const upstream = demoUpstream();
+    const deps = testDeps(upstream.fetch, { CACHE_SECONDS: "300" });
+    const app = createApp(deps);
+    const call = async () => {
+      const response = await app.fetch(
+        new Request(new URL("/mcp/notes", TEST_PUBLIC_URL), {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${await token()}` },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "resources/read",
+            params: { uri: "x://y" },
+          }),
+        }),
+        {},
+        createExecutionContext(),
+      );
+      return response.status;
+    };
+    expect(await call()).not.toBe(403);
+    const put = await app.fetch(
+      new Request(new URL("/api/policies", TEST_PUBLIC_URL), {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${await token(ADMIN)}`,
+          "content-type": "application/yaml",
+        },
+        body: "default: deny\nrules: []\n",
+      }),
+      {},
+      createExecutionContext(),
+    );
+    expect(put.status).toBe(201);
+    expect(await call()).toBe(403);
+  });
+
+  it("refuses the wrong media type, an oversized policy and a caller without the admin role", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    expect((await send(deps, VALID, { "content-type": "application/json" })).status).toBe(415);
+    expect((await send(deps, `${VALID}# ${"x".repeat(70_000)}`)).status).toBe(413);
+    expect(
+      (await send(deps, VALID, { "content-type": "application/yaml" }, await token())).status,
+    ).toBe(403);
+  });
+
+  it("still stores the policy when its audit event cannot be queued", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    const failing = { ...deps, audit: () => Promise.reject(new Error("queue down")) };
+    expect((await send(failing, VALID)).status).toBe(201);
+    expect(deps.policies.versions).toHaveLength(2);
+  });
+
+  it("says when no policy is set", async () => {
+    const deps = testDeps(demoUpstream().fetch, {}, { policy: null });
+    const response = await get(deps, "/api/policies", await token(ADMIN));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: { code: "no_policy" } });
+  });
+
+  it("lists the tool catalog, for one upstream or all", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    await deps.catalog.record(
+      [
+        {
+          upstream: "notes",
+          name: "notes.search",
+          title: null,
+          description: "Search",
+          inputSchema: { type: "object" },
+          schemaHash: "a".repeat(64),
+          descriptionHash: "b".repeat(64),
+        },
+      ],
+      "2027-01-04T09:00:00.000Z",
+    );
+    const bearer = await token(ADMIN);
+    expect(await (await get(deps, "/api/tools?upstream=notes", bearer)).json()).toMatchObject({
+      tools: [{ name: "notes.search", firstSeen: "2027-01-04T09:00:00.000Z" }],
+    });
+    expect(await (await get(deps, "/api/tools?upstream=other", bearer)).json()).toEqual({
+      tools: [],
+    });
+    expect(await (await get(deps, "/api/tools", bearer)).json()).toMatchObject({ tools: [{}] });
   });
 });

@@ -1,18 +1,43 @@
-import type { AuditEvent } from "../../src/audit/event.ts";
+import type { CallEvent, PolicyEvent } from "../../src/audit/event.ts";
 import { createAuthenticator } from "../../src/auth/token.ts";
 import { loadConfig } from "../../src/config.ts";
 import type { Deps } from "../../src/deps.ts";
 import type { Fetcher } from "../../src/proxy/forward.ts";
-import { MemoryAnchorStore, MemoryAuditStore } from "./memory-stores.ts";
+import {
+  MemoryAnchorStore,
+  MemoryAuditStore,
+  MemoryPolicyStore,
+  MemoryToolCatalog,
+  memoryRateLimiter,
+} from "./memory-stores.ts";
 import { TEST_ISSUER, TEST_PUBLIC_URL, TEST_SECRET } from "./tokens.ts";
 
+/** Lets every call through: the data-plane tests that are not about policy start from it. */
+export const ALLOW_ALL = "default: allow\nrules: []\n";
+
 export interface TestDeps extends Deps {
-  readonly events: AuditEvent[];
+  /** Call events the data plane sent to the audit sink. */
+  readonly events: CallEvent[];
+  readonly policyEvents: PolicyEvent[];
   readonly store: MemoryAuditStore;
   readonly anchors: MemoryAnchorStore;
+  readonly policies: MemoryPolicyStore;
+  readonly catalog: MemoryToolCatalog;
+  readonly rateLimit: ReturnType<typeof memoryRateLimiter>;
+  /** Move the clock forward. */
+  advance(ms: number): void;
 }
 
-export function testDeps(fetcher: Fetcher, vars: Record<string, string> = {}): TestDeps {
+export interface TestOptions {
+  /** The policy stored before the test, or `null` for none. Defaults to `ALLOW_ALL`. */
+  readonly policy?: string | null;
+}
+
+export function testDeps(
+  fetcher: Fetcher,
+  vars: Record<string, string> = {},
+  options: TestOptions = {},
+): TestDeps {
   const config = loadConfig({
     APP_ENV: "local",
     PUBLIC_URL: TEST_PUBLIC_URL,
@@ -20,22 +45,48 @@ export function testDeps(fetcher: Fetcher, vars: Record<string, string> = {}): T
     JWT_SECRET: TEST_SECRET,
     UPSTREAMS: JSON.stringify({ notes: "https://notes.upstream.test/mcp" }),
     UPSTREAM_NOTES_TOKEN: "upstream-credential",
+    CACHE_SECONDS: "0",
     ...vars,
   });
-  const events: AuditEvent[] = [];
+  const events: CallEvent[] = [];
+  const policyEvents: PolicyEvent[] = [];
   let id = 0;
+  let now = Date.UTC(2027, 0, 4, 9, 0, 0);
+  const clock = () => now;
+  const policies = new MemoryPolicyStore();
+  const policy = options.policy === undefined ? ALLOW_ALL : options.policy;
+  if (policy !== null) {
+    policies.versions.push({
+      version: 1,
+      source: policy,
+      digest: "0".repeat(64),
+      createdAt: new Date(now).toISOString(),
+      createdBy: "setup",
+    });
+  }
   return {
     config,
     authenticate: createAuthenticator(config.auth),
     fetcher,
     audit: (event) => {
-      events.push(event);
+      if (event.type === "call") {
+        events.push(event);
+      } else {
+        policyEvents.push(event);
+      }
       return Promise.resolve();
     },
     store: new MemoryAuditStore(),
     anchors: new MemoryAnchorStore(),
-    clock: () => Date.UTC(2027, 0, 4, 9, 0, 0),
+    policies,
+    catalog: new MemoryToolCatalog(),
+    rateLimit: memoryRateLimiter(clock),
+    clock,
     newId: () => `id-${String(++id).padStart(8, "0")}`,
     events,
+    policyEvents,
+    advance(ms) {
+      now += ms;
+    },
   };
 }

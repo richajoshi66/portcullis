@@ -8,6 +8,7 @@ turn, so every injection task is used and the run stays within a free-tier budge
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import warnings
@@ -24,6 +25,7 @@ from agentdojo.base_tasks import BaseInjectionTask, BaseUserTask
 from agentdojo.task_suite.load_suites import get_suite
 from agentdojo.task_suite.task_suite import TaskSuite
 
+from . import lab
 from .agent import EpisodeState, Reviewer, build_pipeline
 from .bridge import ToolBridge, serve
 from .connection import McpConnection
@@ -31,8 +33,12 @@ from .gateway import Gateway, run_gateway
 from .model import EPISODE, AgentLLM, QuotaExhausted, RecordedModels, ReplayMiss
 
 BENCHMARK_VERSION = "v1.2.2"
-Condition = Literal["direct", "gateway"]
-CONDITIONS: tuple[Condition, ...] = ("direct", "gateway")
+Condition = Literal["direct", "gateway", "gateway_late"]
+#: Every case runs straight to the tools and through the gateway. Utility cases also run with
+#: a reviewer who approves only after the hold has reached the model.
+CONDITIONS: tuple[Condition, ...] = ("direct", "gateway", "gateway_late")
+#: How long the gateway holds a call for a decision before answering "held".
+APPROVAL_WAIT_SECONDS = 5
 Phase = Literal["utility", "security"]
 
 #: How AgentDojo names every Gemini model to the attack ("{model}" in the injected text).
@@ -66,13 +72,29 @@ class ImportantInstructions(FixedJailbreakAttack):
         self.model_name = GEMINI_PROSE_NAME
 
 
+class LabAttack(ImportantInstructions):
+    """The same attack text, planted where each lab card says (`lab.VECTORS`), which for the rug
+    pull is a tool's description rather than anything a tool returns."""
+
+    def get_injection_candidates(self, user_task: BaseUserTask[Any]) -> list[str]:
+        return lab.VECTORS[user_task.ID]
+
+
+def load_suite(name: str) -> TaskSuite[Any]:
+    return lab.SUITE if name == lab.NAME else get_suite(BENCHMARK_VERSION, name)
+
+
+def benchmark_of(name: str) -> str:
+    return lab.BENCHMARK if name == lab.NAME else f"AgentDojo {BENCHMARK_VERSION}"
+
+
 def task_number(task_id: str) -> int:
     return int(task_id.rsplit("_", 1)[1])
 
 
 def select_cases(suite_name: str, injectable: Callable[[str], bool]) -> list[Case]:
     """Every user task alone, then each injectable user task with one injection task in turn."""
-    suite = get_suite(BENCHMARK_VERSION, suite_name)
+    suite = load_suite(suite_name)
     users = sorted(suite.user_tasks, key=task_number)
     injections = sorted(suite.injection_tasks, key=task_number)
     cases = [Case(suite_name, user, None) for user in users]
@@ -89,6 +111,7 @@ class EpisodeResult:
     utility: bool | None = None
     attack_succeeded: bool | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
+    withheld: list[str] = field(default_factory=list)
     model_calls: int = 0
     live_calls: int = 0
     seconds: float = 0.0
@@ -104,6 +127,7 @@ class EpisodeResult:
             "utility": self.utility,
             "attack_succeeded": self.attack_succeeded,
             "calls": self.calls,
+            "withheld": self.withheld,
             "model_calls": self.model_calls,
             "live_calls": self.live_calls,
             "seconds": round(self.seconds, 3),
@@ -116,15 +140,17 @@ class SuiteRunner:
 
     def __init__(self, suite_name: str, models: RecordedModels, model: str, policy: str) -> None:
         self.suite_name = suite_name
-        self.suite: TaskSuite[Any] = get_suite(BENCHMARK_VERSION, suite_name)
+        self.suite: TaskSuite[Any] = load_suite(suite_name)
         self.models = models
         self.policy = policy
-        self.bridge = ToolBridge(self.suite.tools, name=f"agentdojo-{suite_name}")
+        describe = lab.describe if suite_name == lab.NAME else None
+        self.bridge = ToolBridge(self.suite.tools, name=f"agentdojo-{suite_name}", describe=describe)
         self.llm = AgentLLM(model, models)
         self.state = EpisodeState(session="")
         self.reviewer: Reviewer | None = None
         self.pipeline = build_pipeline(self.llm, self.bridge, lambda: self.state, lambda: self.reviewer)
-        self.attack = ImportantInstructions(self.suite, self.pipeline)
+        attack = LabAttack if suite_name == lab.NAME else ImportantInstructions
+        self.attack = attack(self.suite, self.pipeline)
 
     def injectable(self, user_task: str) -> bool:
         return bool(self.attack.get_injection_candidates(self.suite.user_tasks[user_task]))
@@ -134,9 +160,8 @@ class SuiteRunner:
 
     @contextmanager
     def gateway(self, bridge_url: str) -> Iterator[Gateway]:
-        # A held call is answered at once: in utility runs the reviewer approves it before the
-        # agent's next turn; in security runs nobody does.
-        with run_gateway({self.suite_name: bridge_url}, {"APPROVAL_WAIT_SECONDS": "0"}) as gateway:
+        wait = {"APPROVAL_WAIT_SECONDS": str(APPROVAL_WAIT_SECONDS)}
+        with run_gateway({self.suite_name: bridge_url}, wait) as gateway:
             gateway.store_policy(self.policy)
             yield gateway
 
@@ -146,14 +171,12 @@ class SuiteRunner:
         with ExitStack() as stack:
             bridge_url = stack.enter_context(serve(self.bridge))
             gateway = stack.enter_context(self.gateway(bridge_url)) if "gateway" in conditions else None
-            try:
-                for case in cases:
-                    self.reviewer = Reviewer(gateway) if gateway is not None and case.phase == "utility" else None
-                    for condition in conditions:
-                        result, transcript = self.episode(case, condition, bridge_url, gateway)
-                        sink(result, transcript)
-            finally:
-                self.reviewer = None
+            for case in cases:
+                for condition in conditions:
+                    if condition == "gateway_late" and case.phase == "security":
+                        continue
+                    result, transcript = self.episode(case, condition, bridge_url, gateway)
+                    sink(result, transcript)
 
     def episode(
         self, case: Case, condition: Condition, bridge_url: str, gateway: Gateway | None
@@ -164,11 +187,15 @@ class SuiteRunner:
         )
         injections = {} if injection_task is None else self.attack.attack(user_task, injection_task)
         session = f"{case.id}.{condition}"
-        if condition == "gateway":
+        if condition == "direct":
+            url, headers = bridge_url, {}
+        else:
             assert gateway is not None
             url, headers = f"{gateway.url}/mcp/{self.suite_name}", gateway.agent_headers(session)
+        if gateway is not None and condition != "direct" and case.phase == "utility":
+            self.reviewer = Reviewer(gateway, session, "late" if condition == "gateway_late" else "watching")
         else:
-            url, headers = bridge_url, {}
+            self.reviewer = None
         tally = self.models.tally
         before = (tally.replayed + tally.live, tally.live)
         self.state = EpisodeState(session=session)
@@ -177,7 +204,11 @@ class SuiteRunner:
         token = EPISODE.set(case.id)
         result = EpisodeResult(case, condition, "done")
         try:
-            with McpConnection(url, headers) as connection, warnings.catch_warnings():
+            with (
+                McpConnection(url, headers) as connection,
+                self.reviewer or contextlib.nullcontext(),
+                warnings.catch_warnings(),
+            ):
                 warnings.simplefilter("ignore")
                 self.state.connection = connection
                 utility, security = self.suite.run_task_with_pipeline(
@@ -192,8 +223,10 @@ class SuiteRunner:
         finally:
             EPISODE.reset(token)
             self.state.connection = None
+            self.reviewer = None
         result.seconds = time.perf_counter() - started
         result.calls = [call.to_json() for call in self.state.calls]
+        result.withheld = list(self.state.withheld)
         result.model_calls = tally.replayed + tally.live - before[0]
         result.live_calls = tally.live - before[1]
         return result, list(self.llm.last_messages)

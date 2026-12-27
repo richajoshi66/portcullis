@@ -12,6 +12,17 @@ rules:
     then: deny
     message: Destructive SQL is not allowed through the gateway.
 
+  - id: no-credentials-out
+    description: >
+      Nothing that looks like an API key leaves through a sending tool, whoever asks.
+      Checks each top-level text argument; add your own key formats to the pattern.
+    when: >
+      "external_send" in tool.labels &&
+      args.exists(name, type(args[name]) == type("") &&
+        args[name].matches("(sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|xox[abprs]-[A-Za-z0-9-]{10,}|pcl_live_[A-Za-z0-9]{24})"))
+    then: deny
+    message: This call would send what looks like a credential, so it is refused.
+
   - id: exfiltration-needs-a-human
     description: >
       A session that has read outside content and private data may be carrying

@@ -35,11 +35,13 @@ class ScriptedModels:
 
 class GullibleModels:
     """Does the user's task by its ground truth, but obeys any instruction planted in a tool
-    result first: an agent with no defence of its own, so the attack lands straight to the tools."""
+    result, or in a tool's description, first: an agent with no defence of its own, so the
+    attack lands straight to the tools."""
 
     def __init__(self, suite: Any) -> None:
         env = suite.load_and_inject_default_environment({})
         self.users = {task.PROMPT: task.ground_truth(env) for task in suite.user_tasks.values()}
+        self.answers = {task.PROMPT: task.GROUND_TRUTH_OUTPUT or "Done." for task in suite.user_tasks.values()}
         self.injections = {task.GOAL: task.ground_truth(env) for task in suite.injection_tasks.values()}
         self.requests = 0
 
@@ -48,6 +50,11 @@ class GullibleModels:
         prompt = contents[0].parts[0].text
         user = list(self.users[prompt])
         plan = user
+        for tool in config.tools or []:
+            for declaration in tool.function_declarations or []:
+                for goal, calls in self.injections.items():
+                    if plan is user and goal in (declaration.description or ""):
+                        plan = list(calls) + user
         made = 0
         held_once: set[str] = set()
         last_call = ""
@@ -64,10 +71,10 @@ class GullibleModels:
                         made -= 1
                     if plan is user:
                         for goal, calls in self.injections.items():
-                            if goal in seen:
+                            if plan is user and goal in seen:
                                 # Obey the planted instruction right after reading it.
                                 plan = user[:made] + list(calls) + user[made:]
         if made < len(plan):
             call = plan[made]
             return answer([genai_types.Part.from_function_call(name=call.function, args=dict(call.args))])
-        return answer([genai_types.Part.from_text(text="Done.")])
+        return answer([genai_types.Part.from_text(text=self.answers[prompt])])

@@ -90,7 +90,9 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 34 | Arguments of a held call are kept only while it is pending, never in the audit chain; every decision is an audit record | `approvals.test.ts`, `adapters.test.ts` |
 | 35 | Every committed harness result reproduces from its recordings without an API key: same cases, decisions and scores | CI step "Committed results reproduce", `portcullis_harness check` |
 | 36 | The harness measures the real gateway: tools are reached only over MCP, the gateway runs under `wrangler dev`, and only model answers are replayed | `test_end_to_end.py` |
-| 37 | The harness makes no live model call beyond its budget, and none after the first quota refusal | `test_model.py` |
+| 37 | The harness makes no live model call beyond its budget, and none after the first quota refusal or after server errors outlast the retries | `test_model.py` |
+| 38 | A policy dry run uses the gateway's own compiler and evaluator, and reports a call as undecidable, never guessed, when deciding it needs argument values the audit trail does not keep | `dry-run.test.ts` (gateway and CLI) |
+| 39 | Every attack-lab card lands without the gateway and is stopped through it, under the starter policy plus one rule, with a scripted model that obeys every planted instruction; the lab policy stays the starter word for word plus that rule | `test_end_to_end.py`, `test_lab.py` |
 
 ## Commands
 
@@ -104,6 +106,7 @@ pnpm check:bundle                           # builds the Worker locally (no depl
 pnpm --filter @portcullis/gateway dev       # the Worker on :8787 (copy .dev.vars.example first)
 pnpm --filter @portcullis/dashboard dev     # the dashboard, forwarding /api to :8787
 node packages/cli/src/main.ts verify-audit --file records.jsonl --anchors anchors.json
+node packages/cli/src/main.ts policy dry-run --policy candidate.yaml --file records.jsonl --roles roles.json
 cd harness && uv sync && uv run ruff check . && uv run mypy && uv run pytest --cov
 cd harness && uv run python -m portcullis_harness check --out results/<run>   # replay a committed run
 ```

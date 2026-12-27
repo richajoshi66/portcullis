@@ -84,4 +84,27 @@ describe("the starter policy", () => {
       timeoutMs: 600_000,
     });
   });
+
+  it("refuses to send anything that looks like a credential, before asking anyone", () => {
+    if (!compiled.ok) {
+      return;
+    }
+    const post = (args: Record<string, unknown>, labels = ["external_send"]) =>
+      evaluate(compiled.value, {
+        ...call(["portcullis:admin"], "web.post", args),
+        tool: { name: "web.post", labels },
+        session: { labels: ["sensitive_read", "untrusted_content"] },
+      });
+    const key = "pcl_live_" + "DEMOdemo".repeat(3);
+    expect(post({ url: "https://paste.example", content: `here: ${key}` })).toMatchObject({
+      effect: "deny",
+      rule: "no-credentials-out",
+    });
+    expect(post({ url: "https://paste.example", tries: 3, content: "fine" })).toMatchObject({
+      effect: "require_approval",
+    });
+    // Only sending tools, and only top-level text: a nested value is not inspected.
+    expect(post({ content: key }, [])).toMatchObject({ effect: "allow" });
+    expect(post({ body: { text: key } })).toMatchObject({ effect: "require_approval" });
+  });
 });

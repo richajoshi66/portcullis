@@ -4,6 +4,10 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 
 ## Unreleased
 
+### Fixed
+
+- The dashboard's dev server showed the page unstyled: its Content Security Policy blocked the inline styles Vite injects. Development now allows inline styles; the built dashboard keeps the strict policy.
+
 ## 0.1.0 - 2026-12-27
 
 The first release: the gateway, the CLI, the dashboard, the harness and the attack lab, with the first recorded results. Not deployed publicly.

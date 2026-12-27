@@ -1,0 +1,32 @@
+# Install once with: uvx pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: lint
+        name: eslint (includes the architecture rules)
+        entry: pnpm lint
+        language: system
+        pass_filenames: false
+        files: \.(ts|js)$
+      - id: format
+        name: prettier
+        entry: pnpm format:check
+        language: system
+        pass_filenames: false
+      - id: typecheck
+        name: typecheck
+        entry: pnpm typecheck
+        language: system
+        pass_filenames: false
+        files: \.(ts|js|json|jsonc)$
+      - id: architecture
+        name: architecture canaries
+        entry: pnpm check:architecture
+        language: system
+        pass_filenames: false
+        files: ^(eslint\.config\.js|scripts/)

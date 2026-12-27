@@ -1,0 +1,10 @@
+# Copy to .dev.vars (next to this file) for `pnpm --filter @portcullis/gateway dev`.
+# .dev.vars is git-ignored. Never commit real values.
+#
+# One key source: a shared secret (at least 32 bytes; refused when APP_ENV is production) OR a JWKS URL.
+JWT_SECRET=replace-with-at-least-32-random-bytes-for-local-dev
+# JWT_JWKS_URL=https://issuer.example/.well-known/jwks.json
+#
+# The credential the gateway presents to each upstream, named UPSTREAM_<NAME>_TOKEN.
+# Client tokens are never forwarded.
+UPSTREAM_DEMO_TOKEN=replace-with-the-upstream-credential

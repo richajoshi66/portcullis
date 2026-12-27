@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+
+# Install scripts are blocked by default; these two place their platform binaries.
+onlyBuiltDependencies:
+  - esbuild
+  - workerd

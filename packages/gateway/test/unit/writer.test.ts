@@ -28,6 +28,7 @@ function event(id: string): CallEvent {
     labels: [],
     sessionLabels: [],
     taints: [],
+    approval: null,
     status: 200,
     latencyMs: 3,
   };

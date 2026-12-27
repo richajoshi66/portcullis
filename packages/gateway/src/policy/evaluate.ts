@@ -10,7 +10,7 @@
 import { isCelError } from "@bufbuild/cel";
 
 import type { CompiledPolicy, Program } from "./compile.ts";
-import type { Limit } from "./document.ts";
+import { DEFAULT_APPROVAL_TIMEOUT_MS, type Limit } from "./document.ts";
 
 /** What a condition can see about a call. */
 export interface CallFacts {
@@ -43,6 +43,12 @@ export type Verdict =
       readonly rule: string | null;
       /** A rule decided, nothing matched and the default is deny, or a rule could not be evaluated. */
       readonly cause: "rule" | "default" | "error";
+      readonly message: string | null;
+    }
+  | {
+      readonly effect: "require_approval";
+      readonly rule: string;
+      readonly timeoutMs: number;
       readonly message: string | null;
     }
   | {
@@ -136,6 +142,14 @@ export function evaluate(policy: CompiledPolicy, facts: CallFacts): Verdict {
     }
     if (rule.effect === "deny") {
       return { effect: "deny", rule: rule.id, cause: "rule", message: rule.message };
+    }
+    if (rule.effect === "require_approval") {
+      return {
+        effect: "require_approval",
+        rule: rule.id,
+        timeoutMs: rule.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+        message: rule.message,
+      };
     }
     const key = rule.key === null ? facts.principal.subject : run(rule.key, context);
     if (typeof key !== "string" || rule.limit === null) {

@@ -1,6 +1,7 @@
 /** Everything a request handler needs, built once per isolate in `index.ts` and faked in tests. */
 import type { Authenticator } from "./auth/token.ts";
 import type { Config } from "./config.ts";
+import type { Approvals } from "./ports/approvals.ts";
 import type { AnchorStore, AuditSink, AuditStore } from "./ports/audit.ts";
 import type { CallLog } from "./ports/calls.ts";
 import type { ToolCatalog } from "./ports/catalog.ts";
@@ -23,6 +24,9 @@ export interface Deps {
   readonly catalog: ToolCatalog;
   readonly rateLimit: RateLimiter;
   readonly sessions: Sessions;
+  readonly approvals: Approvals;
+  /** Wait; a held call uses it between checks for a decision. */
+  readonly sleep: (ms: number) => Promise<void>;
   /** Milliseconds since the epoch. */
   readonly clock: () => number;
   readonly newId: () => string;

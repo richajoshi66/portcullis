@@ -54,6 +54,7 @@ function events(n: number): CallEvent[] {
     labels: [],
     sessionLabels: [],
     taints: [],
+    approval: null,
     status: 200,
     latencyMs: 1,
   }));

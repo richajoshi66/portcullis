@@ -13,7 +13,7 @@ rules:
   - id: block-destructive-sql          # lowercase letters, digits, . _ -; unique
     description: Optional, for people.
     when: tool.name == "db.query" && args.sql.matches("(?i)\\b(drop|truncate|alter)\\b")
-    then: deny                         # allow, deny or rate_limit
+    then: deny                         # allow, deny, rate_limit or require_approval
     message: Destructive SQL is not allowed.   # optional; shown to the agent on deny
 
   - id: search-budget
@@ -21,6 +21,11 @@ rules:
     then: rate_limit
     limit: { requests: 60, per: 1m }   # per: seconds (s), minutes (m) or hours (h), up to 24h
     key: principal.subject             # optional CEL string naming the bucket; this is the default
+
+  - id: payments-need-a-human
+    when: tool.name == "payments.send"
+    then: require_approval
+    timeout: 10m                       # optional, up to 24h; 10m by default
 
 classify:                              # optional; see "Labels and sessions"
   - id: web-is-untrusted
@@ -44,6 +49,7 @@ Rules run in order. **The first rule whose condition is true decides.** If none 
 | `allow` | The call is forwarded. |
 | `deny` | The call is refused. |
 | `rate_limit` | The call is forwarded if its bucket has a token, refused if not. A bucket holds `requests` tokens and refills at `requests` per `per`, so bursts up to the limit are allowed and the long-run rate never exceeds it. |
+| `require_approval` | The call goes through only if a person approves it. See "Approvals" below. |
 
 A rate-limited call is not counted against later rules: the `rate_limit` rule decided it.
 
@@ -95,6 +101,28 @@ If a classify condition errors, the call is denied: a missing label could be the
 
 Every call's audit record holds its session id, its labels, the session's labels when it was decided, and the taints its answer added. See [ADR 10](adr/0010-session-labels-taint-before-deliver.md).
 
+## Approvals
+
+A `require_approval` rule holds the call and asks a person. The gateway records an approval request for that exact call: same session, server, method, target and arguments. It waits up to `APPROVAL_WAIT_SECONDS` (20 by default) in case someone decides at once. If nobody does, the agent is told:
+
+```text
+Portcullis is holding this call for a person to approve (rule "payments-need-a-human"). Approval request ap_… is open until 09:10 UTC. Once it is approved, make exactly the same call again in this session; it will go through once.
+```
+
+- **Approved:** the next identical call in the session goes through, once. The grant stands for `timeout` after the decision.
+- **Denied:** identical calls are refused for `timeout` without asking again, and the person's note is shown to the agent.
+- **Undecided:** the request lapses after `timeout`. The next identical call opens a new one.
+
+People decide through the admin API, or in the dashboard:
+
+```sh
+curl https://gateway.example/api/approvals -H "Authorization: Bearer $ADMIN_TOKEN"     # pending requests
+curl -X POST https://gateway.example/api/approvals/ap_… -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"decision": "approve", "note": "expected"}'
+```
+
+A request shows the arguments, the rule and its message, the call's labels and the session's. Its arguments are kept only until it is decided or lapses. Nobody can decide on their own call. If two people decide at once, the first wins and the other gets 409. Each decision is an audit record. See [ADR 11](adr/0011-approvals-as-single-use-grants.md).
+
 ## Before policy: the tool catalog and schemas
 
 For `tools/call`, two checks run before any rule:
@@ -114,7 +142,7 @@ Portcullis rate-limited this call (rule "search-budget"). Try again in 12 s.
 The arguments do not match the input schema of "notes.search": /query: Instance type "number" is invalid. Expected "string".
 ```
 
-That is how MCP asks servers to report problems a model can correct. A refused `resources/read` or `prompts/get`, which have no result shape for errors, gets a JSON-RPC error: code `-32050` with HTTP 403 for a denial, `-32051` with HTTP 429 and `Retry-After` for a rate limit, and the deciding rule in `error.data.rule`.
+That is how MCP asks servers to report problems a model can correct. A refused `resources/read` or `prompts/get`, which have no result shape for errors, gets a JSON-RPC error: code `-32050` with HTTP 403 for a denial, `-32051` with HTTP 429 and `Retry-After` for a rate limit, `-32052` with HTTP 403 for a call held for approval, the deciding rule in `error.data.rule`, and the approval request in `error.data.approval`.
 
 ## Changing the policy
 

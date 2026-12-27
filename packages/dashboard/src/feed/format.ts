@@ -5,6 +5,7 @@ export const DECISION_LABELS: Readonly<Record<Decision, string>> = {
   deny: "Denied",
   rate_limited: "Rate limited",
   reject: "Rejected",
+  held: "Held for approval",
 };
 
 /** `HH:MM:SS` in UTC: the same on every machine, and the audit trail's timezone. */

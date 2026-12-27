@@ -32,7 +32,7 @@
 import { Validator, type Schema } from "@cfworker/json-schema";
 import { parseDocument } from "yaml";
 
-export type Effect = "allow" | "deny" | "rate_limit";
+export type Effect = "allow" | "deny" | "rate_limit" | "require_approval";
 
 export interface Limit {
   readonly requests: number;
@@ -48,6 +48,8 @@ export interface RuleSource {
   readonly limit: Limit | null;
   /** CEL for the rate-limit bucket's key; the caller's subject when absent. */
   readonly key: string | null;
+  /** For `require_approval`: how long a request waits for a person, and how long a decision stands. */
+  readonly timeoutMs: number | null;
 }
 
 /**
@@ -117,7 +119,7 @@ const SCHEMA: Schema = {
         id: { type: "string", pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
         description: { type: "string", maxLength: 500 },
         when: { type: "string", minLength: 1, maxLength: 2000 },
-        then: { enum: ["allow", "deny", "rate_limit"] },
+        then: { enum: ["allow", "deny", "rate_limit", "require_approval"] },
         message: { type: "string", maxLength: 500 },
         limit: {
           type: "object",
@@ -129,10 +131,20 @@ const SCHEMA: Schema = {
           },
         },
         key: { type: "string", minLength: 1, maxLength: 500 },
+        timeout: { type: "string", pattern: "^[1-9][0-9]{0,4}[smh]$" },
       },
-      if: { properties: { then: { const: "rate_limit" } } },
-      then: { required: ["limit"] },
-      else: { not: { anyOf: [{ required: ["limit"] }, { required: ["key"] }] } },
+      allOf: [
+        {
+          if: { properties: { then: { const: "rate_limit" } } },
+          then: { required: ["limit"] },
+          else: { not: { anyOf: [{ required: ["limit"] }, { required: ["key"] }] } },
+        },
+        {
+          if: { properties: { then: { const: "require_approval" } } },
+          then: true,
+          else: { not: { required: ["timeout"] } },
+        },
+      ],
     },
   },
 };
@@ -142,7 +154,10 @@ const validator = new Validator(SCHEMA, "2020-12", false);
 /** Errors from keywords that only wrap other errors say nothing new. */
 const WRAPPERS = new Set(["properties", "items", "$ref", "allOf", "if", "then", "else"]);
 
-const ELSE_MESSAGE = "limit and key belong only to rules whose decision is rate_limit";
+const LIMIT_MESSAGE = "limit and key belong only to rules whose decision is rate_limit";
+const TIMEOUT_MESSAGE = "timeout belongs only to rules whose decision is require_approval";
+/** How long an approval request waits when its rule names no timeout. */
+export const DEFAULT_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 
 function schemaIssues(value: unknown): PolicyIssue[] {
   const result = validator.validate(value);
@@ -157,11 +172,13 @@ function schemaIssues(value: unknown): PolicyIssue[] {
       continue;
     }
     const message =
-      error.keyword === "not" && error.keywordLocation.endsWith("/else/not")
-        ? ELSE_MESSAGE
-        : error.keyword === "anyOf"
-          ? "an entry needs labels, taints or both"
-          : error.error;
+      error.keyword === "not" && error.keywordLocation.endsWith("/allOf/0/else/not")
+        ? LIMIT_MESSAGE
+        : error.keyword === "not" && error.keywordLocation.endsWith("/allOf/1/else/not")
+          ? TIMEOUT_MESSAGE
+          : error.keyword === "anyOf"
+            ? "an entry needs labels, taints or both"
+            : error.error;
     if (!issues.some((issue) => issue.path === path && issue.message === message)) {
       issues.push({ path, message });
     }
@@ -182,6 +199,7 @@ interface RawRule {
   message?: string;
   limit?: { requests: number; per: string };
   key?: string;
+  timeout?: string;
 }
 
 interface RawClassify {
@@ -247,6 +265,16 @@ export function readPolicy(text: string): Read<PolicyDocument> {
         });
       }
     }
+    let timeoutMs: number | null = null;
+    if (rule.timeout !== undefined) {
+      timeoutMs = periodMs(rule.timeout);
+      if (timeoutMs > MAX_PERIOD_MS) {
+        issues.push({
+          path: `/rules/${String(index)}/timeout`,
+          message: "an approval timeout is at most 24h",
+        });
+      }
+    }
     rules.push({
       id: rule.id,
       description: rule.description ?? null,
@@ -255,6 +283,8 @@ export function readPolicy(text: string): Read<PolicyDocument> {
       message: rule.message ?? null,
       limit,
       key: rule.key ?? null,
+      timeoutMs:
+        rule.then === "require_approval" ? (timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS) : null,
     });
   });
   const classified = new Set<string>();

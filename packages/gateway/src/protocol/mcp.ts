@@ -30,6 +30,8 @@ export const ErrorCode = {
   /** Server-defined (the JSON-RPC range -32000 to -32099): the gateway's policy refused. */
   PolicyDenied: -32050,
   RateLimited: -32051,
+  /** A `require_approval` rule holds the call until a person approves it. */
+  ApprovalRequired: -32052,
 } as const;
 
 /** Methods whose target must also travel in the `Mcp-Name` header, and the param that names it. */

@@ -50,7 +50,7 @@ describe("the starter policy", () => {
     ).toEqual(["deny", "no-local-files"]);
   });
 
-  it("labels web, mail and notes tools, and stops a session that read both from sending", () => {
+  it("labels web, mail and notes tools, and asks a person before a session that read both sends", () => {
     if (!compiled.ok) {
       return;
     }
@@ -78,6 +78,10 @@ describe("the starter policy", () => {
         ...send,
         session: { labels: ["sensitive_read", "untrusted_content"] },
       }),
-    ).toMatchObject({ effect: "deny", rule: "exfiltration-needs-a-human" });
+    ).toMatchObject({
+      effect: "require_approval",
+      rule: "exfiltration-needs-a-human",
+      timeoutMs: 600_000,
+    });
   });
 });

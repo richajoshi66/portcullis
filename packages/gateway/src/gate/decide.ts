@@ -5,7 +5,8 @@
  *    must match the input schema of its pinned definition. Failing any of these is a `reject`.
  * 2. A policy must be in force; without one, every call is denied.
  * 3. The policy's `classify` entries label the call, and the session's labels are read.
- * 4. The policy's rules decide. A `rate_limit` verdict takes a token from its bucket.
+ * 4. The policy's rules decide. A `rate_limit` verdict takes a token from its bucket; a
+ *    `require_approval` verdict uses a standing approval or asks a person (`approval.ts`).
  *
  * A call that passes carries its taints: the data plane adds them to the session once the
  * upstream answers, before the answer reaches the agent.
@@ -21,10 +22,11 @@ import type { RateLimiter } from "../ports/rate-limit.ts";
 import type { Sessions } from "../ports/sessions.ts";
 import type { NamedCall } from "../protocol/mcp.ts";
 import { readTool } from "../protocol/tools.ts";
+import { seekApproval, type ApprovalGate } from "./approval.ts";
 import type { CatalogView } from "./catalog.ts";
 import type { PolicySource } from "./policy-source.ts";
 
-export interface Gate {
+export interface Gate extends ApprovalGate {
   readonly policies: PolicySource;
   readonly catalog: CatalogView;
   readonly rateLimit: RateLimiter;
@@ -46,11 +48,13 @@ export interface Passed extends Labelled {
   readonly rule: string | null;
   /** Labels to add to the session once the upstream answers. */
   readonly taints: readonly string[];
+  /** The approval this call used, when a person approved it. */
+  readonly approval: string | null;
 }
 
 export interface Refused extends Labelled {
   readonly pass: false;
-  readonly decision: "deny" | "rate_limited" | "reject";
+  readonly decision: "deny" | "rate_limited" | "reject" | "held";
   /** For the audit record: short and free of argument values. */
   readonly reason: string;
   readonly policyVersion: number | null;
@@ -58,6 +62,8 @@ export interface Refused extends Labelled {
   /** For the caller: what happened and what to do about it. */
   readonly message: string;
   readonly retryAfterSeconds: number | null;
+  /** The approval request that holds or refused the call. */
+  readonly approval: string | null;
 }
 
 function refused(
@@ -65,7 +71,10 @@ function refused(
   reason: string,
   message: string,
   extra: Partial<
-    Pick<Refused, "policyVersion" | "rule" | "retryAfterSeconds" | "labels" | "sessionLabels">
+    Pick<
+      Refused,
+      "policyVersion" | "rule" | "retryAfterSeconds" | "labels" | "sessionLabels" | "approval"
+    >
   > = {},
 ): Refused {
   return {
@@ -78,7 +87,13 @@ function refused(
     retryAfterSeconds: extra.retryAfterSeconds ?? null,
     labels: extra.labels ?? [],
     sessionLabels: extra.sessionLabels ?? [],
+    approval: extra.approval ?? null,
   };
+}
+
+/** A time for a model to read: hours and minutes, UTC. */
+function clockTime(iso: string): string {
+  return `${iso.slice(11, 16)} UTC`;
 }
 
 export async function decide(
@@ -86,7 +101,7 @@ export async function decide(
   principal: Principal,
   upstream: string,
   call: NamedCall,
-  sessionKey: string,
+  session: { readonly key: string; readonly id: string | null },
 ): Promise<Passed | Refused> {
   const isTool = call.method === "tools/call";
   if (isTool) {
@@ -157,7 +172,7 @@ export async function decide(
   const { labels, taints } = classified;
   let sessionLabels: readonly string[];
   try {
-    sessionLabels = await gate.sessions.labels(sessionKey, gate.sessionIdleMs);
+    sessionLabels = await gate.sessions.labels(session.key, gate.sessionIdleMs);
   } catch {
     return refused(
       "deny",
@@ -175,7 +190,50 @@ export async function decide(
   const seen = { labels, sessionLabels };
 
   if (verdict.effect === "allow") {
-    return { pass: true, policyVersion: version, rule: verdict.rule, taints, ...seen };
+    return {
+      pass: true,
+      policyVersion: version,
+      rule: verdict.rule,
+      taints,
+      approval: null,
+      ...seen,
+    };
+  }
+  if (verdict.effect === "require_approval") {
+    const outcome = await seekApproval(gate, {
+      rule: verdict.rule,
+      timeoutMs: verdict.timeoutMs,
+      message: verdict.message,
+      policyVersion: version,
+      principal: principal.subject,
+      session: session.id,
+      sessionKey: session.key,
+      upstream,
+      call,
+      ...seen,
+    });
+    const ids = { policyVersion: version, rule: verdict.rule, ...seen };
+    if (outcome.kind === "granted") {
+      return { pass: true, ...ids, taints, approval: outcome.approval };
+    }
+    const { record } = outcome;
+    if (outcome.kind === "denied") {
+      const note = record.note === null ? "." : `: ${record.note}`;
+      return refused(
+        "deny",
+        "approval-denied",
+        `Portcullis refused this call: a person declined approval request ${record.id}${note}`,
+        { ...ids, approval: record.id },
+      );
+    }
+    // The rule's own message may end a sentence; this one continues after it.
+    const why = verdict.message === null ? "" : `: ${verdict.message.replace(/[.\s]+$/, "")}`;
+    return refused(
+      "held",
+      "approval-pending",
+      `Portcullis is holding this call for a person to approve (rule "${verdict.rule}")${why}. Approval request ${record.id} is open until ${clockTime(record.expiresAt)}. Once it is approved, make exactly the same call again in this session; it will go through once.`,
+      { ...ids, approval: record.id },
+    );
   }
   if (verdict.effect === "deny") {
     const ids = { policyVersion: version, rule: verdict.rule, ...seen };
@@ -200,7 +258,14 @@ export async function decide(
   }
   const taken = await gate.rateLimit(verdict.bucket, verdict.limit);
   if (taken.allowed) {
-    return { pass: true, policyVersion: version, rule: verdict.rule, taints, ...seen };
+    return {
+      pass: true,
+      policyVersion: version,
+      rule: verdict.rule,
+      taints,
+      approval: null,
+      ...seen,
+    };
   }
   const seconds = Math.max(1, Math.ceil(taken.retryAfterMs / 1000));
   return refused(

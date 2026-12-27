@@ -14,13 +14,15 @@ packages/gateway/          # the Cloudflare Worker
 │   ├── policy/            # read, compile, classify and evaluate policies; token-bucket and
 │   │                      # session-label arithmetic (pure)
 │   ├── inspect/schema.ts  # check tool arguments against their input schema (pure)
-│   ├── gate/              # deciding a named call: catalog, schema, policy in force, rate limit
+│   ├── gate/              # deciding a named call: catalog, schema, policy in force, rate limit,
+│   │                      # approvals (approval.ts)
 │   ├── audit/             # chain.ts: hashing and verification (pure); event.ts: the record;
 │   │                      # writer.ts: append a batch, write the daily anchor, verify a window
 │   ├── auth/token.ts      # bearer tokens: audience, issuer, expiry, algorithms
 │   ├── proxy/             # data-plane.ts: the request lifecycle; forward.ts: header allowlist,
 │   │                      # credential swap, streaming
-│   ├── control/routes.ts  # the admin API: policies, tools, calls, audit records, anchors, verification
+│   ├── control/routes.ts  # the admin API: policies, tools, approvals, calls, audit records, anchors,
+│   │                      # verification
 │   ├── ports/             # storage interfaces; cloudflare/ holds the only D1, R2 and Queue code
 │   ├── core/              # JSON logs, error envelopes, request ids
 │   ├── config.ts          # the only reader of Worker variables (besides index.ts)
@@ -74,6 +76,9 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 29 | Taint before deliver: an answer's taints are stored in the session before any of the answer reaches the agent, or the answer is withheld | `labels.test.ts` |
 | 30 | A classify entry that errors, or session labels that cannot be read, deny the call; a classify condition cannot read the session | `policy.test.ts`, `labels.test.ts` |
 | 31 | A session never loses a label while calls keep coming within its idle window, nor when answers taint it concurrently | `session.test.ts` (property test), `adapters.test.ts` |
+| 32 | An approval grants one call: the same session, server, method, target and arguments, once; a denial stands for the timeout | `approvals.test.ts`, `adapters.test.ts` |
+| 33 | Of concurrent decisions on one request exactly one wins; one call has at most one pending request; nobody decides their own call | `adapters.test.ts`, `approvals.test.ts` |
+| 34 | Arguments of a held call are kept only while it is pending, never in the audit chain; every decision is an audit record | `approvals.test.ts`, `adapters.test.ts` |
 
 ## Commands
 

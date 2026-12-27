@@ -33,6 +33,8 @@ export interface Config {
   readonly cacheTtlMs: number;
   /** How long a session keeps its labels without a call. */
   readonly sessionIdleMs: number;
+  /** How long a held call waits for a person before it is answered. */
+  readonly approvalWaitMs: number;
 }
 
 export class ConfigError extends Error {
@@ -48,6 +50,7 @@ export function isUpstreamName(name: string): boolean {
 const DEFAULT_MAX_BODY_BYTES = 1 << 20;
 const DEFAULT_CACHE_SECONDS = 15;
 const DEFAULT_SESSION_IDLE_SECONDS = 3600;
+const DEFAULT_APPROVAL_WAIT_SECONDS = 20;
 const MIN_SECRET_BYTES = 32;
 
 type Vars = Readonly<Record<string, unknown>>;
@@ -189,6 +192,19 @@ function sessionIdleMs(vars: Vars): number {
   return seconds * 1000;
 }
 
+/** Below the 60 s after which the official SDK client gives up on a request. */
+function approvalWaitMs(vars: Vars): number {
+  const value = text(vars, "APPROVAL_WAIT_SECONDS");
+  if (value === null) {
+    return DEFAULT_APPROVAL_WAIT_SECONDS * 1000;
+  }
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 50) {
+    throw new ConfigError("APPROVAL_WAIT_SECONDS must be an integer from 0 to 50");
+  }
+  return seconds * 1000;
+}
+
 export function loadConfig(vars: Vars): Config {
   const env = appEnv(vars);
   const publicUrl = url("PUBLIC_URL", required(vars, "PUBLIC_URL"));
@@ -200,5 +216,6 @@ export function loadConfig(vars: Vars): Config {
     maxBodyBytes: maxBodyBytes(vars),
     cacheTtlMs: cacheTtlMs(vars),
     sessionIdleMs: sessionIdleMs(vars),
+    approvalWaitMs: approvalWaitMs(vars),
   };
 }

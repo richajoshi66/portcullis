@@ -10,8 +10,9 @@ import type { Era } from "../protocol/mcp.ts";
  * - `deny`: the policy refused it.
  * - `rate_limited`: a `rate_limit` rule matched and its bucket was empty.
  * - `reject`: refused before policy ran: a protocol error, an unknown tool, invalid arguments.
+ * - `held`: a `require_approval` rule matched and no approval stands yet; a person is asked.
  */
-export type Decision = "allow" | "deny" | "rate_limited" | "reject";
+export type Decision = "allow" | "deny" | "rate_limited" | "reject" | "held";
 
 export interface CallEvent {
   readonly v: 1;
@@ -47,6 +48,8 @@ export interface CallEvent {
   readonly sessionLabels: readonly string[];
   /** Labels this call's answer added to the session. */
   readonly taints: readonly string[];
+  /** The approval request that holds the call, refused it, or was used to let it through. */
+  readonly approval: string | null;
   readonly status: number;
   readonly latencyMs: number;
 }
@@ -78,4 +81,18 @@ export interface ToolEvent {
   readonly hash: string;
 }
 
-export type AuditEvent = CallEvent | PolicyEvent | ToolEvent;
+/** A person approved or denied a held call. */
+export interface ApprovalEvent {
+  readonly v: 1;
+  readonly type: "approval";
+  readonly id: string;
+  readonly at: string;
+  readonly requestId: string;
+  /** Who decided. */
+  readonly principal: string;
+  readonly approval: string;
+  readonly decision: "approved" | "denied";
+  readonly note: string | null;
+}
+
+export type AuditEvent = CallEvent | PolicyEvent | ToolEvent | ApprovalEvent;

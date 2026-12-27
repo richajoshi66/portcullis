@@ -1,7 +1,7 @@
 /** What the gateway's `/api/calls` returns, as the dashboard uses it. */
-export type Decision = "allow" | "deny" | "rate_limited" | "reject";
+export type Decision = "allow" | "deny" | "rate_limited" | "reject" | "held";
 
-export const DECISIONS: readonly Decision[] = ["allow", "deny", "rate_limited", "reject"];
+export const DECISIONS: readonly Decision[] = ["allow", "deny", "rate_limited", "reject", "held"];
 
 export interface Call {
   readonly seq: number;

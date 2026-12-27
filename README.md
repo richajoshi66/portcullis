@@ -6,7 +6,7 @@ A policy gateway for agent tool calls over the Model Context Protocol (MCP), wit
 
 Agents reach tools through MCP servers. Point the agent at Portcullis instead, and every call is authenticated, checked, forwarded with the gateway's own credential, and written to an audit trail that shows whether anyone edited it.
 
-**Status: milestone 5 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, a dashboard, the policy dry run, the red-team harness and the attack lab are built. The first recorded run covers one suite with one model.
+**Status: version 0.1.0.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits, tool pinning, session labels, approvals, a dashboard, the policy dry run, the red-team harness and the attack lab are built. The first recorded run covers one suite with one model. Not deployed: see [DEPLOY.md](docs/DEPLOY.md). All documentation: [docs/](docs/README.md).
 
 | Headline metric | Result | How it is measured |
 |---|---|---|
@@ -83,8 +83,9 @@ With the Worker running, `pnpm --filter @portcullis/dashboard dev` serves the da
 | 1 | Transparent proxy, authentication, audit chain, verification command | built |
 | 2 | Policy engine (CEL), argument schema validation, rate limits, live feed | built |
 | 3 | Session labels and the exfiltration rule, approvals with timeout, tool pinning | built |
-| 4 | Red-team harness on a public agent-security benchmark, first results table | harness built; first recorded run not run yet |
-| 5 | Policy dry run against recorded traffic, attack lab, docs, release | planned |
+| 4 | Red-team harness on a public agent-security benchmark, first results table | built; first recorded run: AgentDojo banking with one model |
+| 5 | Policy dry run against recorded traffic, attack lab, docs, release | built and released as 0.1.0; docs are Markdown, not a generated site; no public deployment |
+| 1.1 | The slack suite, the attack lab and a second model recorded; a Node self-host adapter; a second benchmark; the dashboard served from the Worker | not started; the recordings need more free-tier quota |
 
 ## Licence
 

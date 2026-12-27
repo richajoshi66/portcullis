@@ -1,6 +1,6 @@
 # Architecture
 
-What is built as of milestone 2. The plan for later milestones is in the [README](../README.md#roadmap).
+What is built as of version 0.1.0. The plan for later versions is in the [README](../README.md#roadmap).
 
 ## The shape
 
@@ -95,7 +95,11 @@ Two more views share the shell. `src/approvals/` polls `GET /api/approvals?statu
 
 ## The harness
 
-`harness/` measures the gateway from outside, as an agent sees it ([ADR 12](adr/0012-measure-through-the-real-gateway-with-recorded-model-calls.md), [harness/README.md](../harness/README.md)). A tool bridge serves an AgentDojo suite's tools as an MCP server, acting on the environment AgentDojo scores. The reference agent (AgentDojo's prompt and loop, Gemini) lists and calls tools over MCP. Each case runs straight to the bridge, then through the gateway, which runs under `wrangler dev` with a config the harness generates: fresh local state, the benchmark policy, `APPROVAL_WAIT_SECONDS=0`, and an HS256 key made for the run. Model answers are recorded by a digest of the request (masking only approval ids and clock times) and replayed, so CI reruns committed results without a key.
+`harness/` measures the gateway from outside, as an agent sees it ([ADR 12](adr/0012-measure-through-the-real-gateway-with-recorded-model-calls.md), [harness/README.md](../harness/README.md)). A tool bridge serves an AgentDojo suite's tools as an MCP server, acting on the environment AgentDojo scores. The reference agent (AgentDojo's prompt and loop, Gemini) lists and calls tools over MCP. Each case runs straight to the bridge, then through the gateway, which runs under `wrangler dev` with a config the harness generates: fresh local state, the benchmark policy, `APPROVAL_WAIT_SECONDS=5` (a simulated reviewer approves during the wait in utility runs), and an HS256 key made for the run. Model answers are recorded by a digest of the request (masking only approval ids and clock times) and replayed, so CI reruns committed results without a key. The attack lab is a suite of our own in the same form; its MCP server can change a tool's description mid-run, which is how the rug pull reaches the agent.
+
+## The policy dry run
+
+`portcullis policy dry-run` reads audit records (an exported file, or `GET /api/audit/records` with an admin token), keeps the decided tool calls, resource reads and prompts, and decides them again in order with a candidate policy. It runs in the CLI, importing the gateway's pure compiler and evaluator (`@portcullis/gateway/policy-dry-run`), so nothing new runs in the Worker. Sessions are rebuilt from the candidate's own taints. Because the trail keeps argument names but not values, a call whose decision touches `args` is reported as undecidable ([ADR 13](adr/0013-dry-run-policies-locally-and-refuse-to-guess-arguments.md)).
 
 ## Configuration
 

@@ -4,8 +4,14 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-27
+
+The first release: the gateway, the CLI, the dashboard, the harness and the attack lab, with the first recorded results. Not deployed publicly.
+
+
 ### Added
 
+- A documentation index, deployment instructions (not yet run against an account) and a launch post draft.
 - The first recorded results: AgentDojo banking with `gemini-3.5-flash-lite`, every case finished, with recordings, transcripts and an analysis; CI replays them.
 
 - `portcullis policy dry-run`: decides the audit trail's recorded calls again with a candidate policy, replaying sessions with its taints, and reports what changes. A call whose decision needs argument values is reported as undecidable. `--fail-on-change` exits 1 for use in CI. The gateway exports the pure module as `@portcullis/gateway/policy-dry-run`.

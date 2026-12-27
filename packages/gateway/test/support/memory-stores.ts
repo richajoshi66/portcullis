@@ -1,14 +1,15 @@
 import type { Anchor, AuditRecord, ChainHead } from "../../src/audit/chain.ts";
 import { takeToken, type Bucket } from "../../src/policy/bucket.ts";
 import type { Limit } from "../../src/policy/document.ts";
-import type { AnchorStore, AuditStore } from "../../src/ports/audit.ts";
+import type { Appended, AnchorStore, AuditStore } from "../../src/ports/audit.ts";
+import type { CallLog, CallQuery, CallRow } from "../../src/ports/calls.ts";
 import type { ObservedTool, ToolCatalog, ToolEntry } from "../../src/ports/catalog.ts";
 import type { PolicyStore, StoredPolicy } from "../../src/ports/policies.ts";
 import type { RateLimiter } from "../../src/ports/rate-limit.ts";
 
 /** The audit store contract in memory, including the unique sequence and event id. */
-export class MemoryAuditStore implements AuditStore {
-  readonly rows: { record: AuditRecord; eventId: string }[] = [];
+export class MemoryAuditStore implements AuditStore, CallLog {
+  readonly rows: Appended[] = [];
 
   head(): Promise<ChainHead | null> {
     const last = this.rows.at(-1);
@@ -22,9 +23,7 @@ export class MemoryAuditStore implements AuditStore {
     return Promise.resolve(new Set(eventIds.filter((id) => ids.has(id))));
   }
 
-  append(
-    records: readonly { readonly record: AuditRecord; readonly eventId: string }[],
-  ): Promise<void> {
+  append(records: readonly Appended[]): Promise<void> {
     const seqs = new Set(this.rows.map((row) => row.record.seq));
     const ids = new Set(this.rows.map((row) => row.eventId));
     for (const { record, eventId } of records) {
@@ -43,6 +42,26 @@ export class MemoryAuditStore implements AuditStore {
         .filter((record) => record.seq > afterSeq)
         .slice(0, limit),
     );
+  }
+
+  calls(query: CallQuery): Promise<readonly CallRow[]> {
+    const rows = this.rows
+      .map((row) => row.call)
+      .filter((call): call is CallRow => call !== null)
+      .filter(
+        (call) =>
+          (query.decision === null || call.decision === query.decision) &&
+          (query.tool === null || call.tool === query.tool) &&
+          (query.principal === null || call.principal === query.principal) &&
+          (query.upstream === null || call.upstream === query.upstream) &&
+          (query.after === null || call.seq > query.after),
+      );
+    const ordered = query.after === null ? rows.reverse() : rows;
+    return Promise.resolve(ordered.slice(0, query.limit));
+  }
+
+  call(id: string): Promise<CallRow | null> {
+    return Promise.resolve(this.rows.find((row) => row.call?.id === id)?.call ?? null);
   }
 }
 

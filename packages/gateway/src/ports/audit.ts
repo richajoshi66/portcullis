@@ -1,15 +1,24 @@
 /** Storage the audit chain needs, whatever holds it. */
 import type { Anchor, AuditRecord, ChainHead } from "../audit/chain.ts";
 import type { AuditEvent } from "../audit/event.ts";
+import type { CallRow } from "./calls.ts";
+
+/** A record to append, with its call row when the event is a call. */
+export interface Appended {
+  readonly record: AuditRecord;
+  readonly eventId: string;
+  readonly call: CallRow | null;
+}
 
 export interface AuditStore {
   head(): Promise<ChainHead | null>;
   /** Which of these event ids are already in the chain. */
   existing(eventIds: readonly string[]): Promise<ReadonlySet<string>>;
-  /** Append records atomically: all of them or none. Fails if any sequence number is taken. */
-  append(
-    records: readonly { readonly record: AuditRecord; readonly eventId: string }[],
-  ): Promise<void>;
+  /**
+   * Append records, and their call rows, atomically: all of them or none. Fails if any sequence
+   * number or event id is taken.
+   */
+  append(records: readonly Appended[]): Promise<void>;
   /** Records with `seq > afterSeq`, in order. */
   page(afterSeq: number, limit: number): Promise<readonly AuditRecord[]>;
 }

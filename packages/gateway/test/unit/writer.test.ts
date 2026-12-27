@@ -64,6 +64,7 @@ describe("appendEvents", () => {
         store.rows.push({
           record: { ...stolen.record, seq: (head?.seq ?? 0) + 1 },
           eventId: "other",
+          call: null,
         });
         return head;
       };
@@ -111,5 +112,45 @@ describe("writeAnchor and verifyWindow", () => {
       ok: false,
       firstBreak: { seq: 4, reason: "truncated" },
     });
+  });
+});
+
+describe("the calls projection", () => {
+  it("writes a call row with each call record, and none for a policy change", async () => {
+    const store = new MemoryAuditStore();
+    const policy = {
+      v: 1 as const,
+      type: "policy" as const,
+      id: "p1",
+      at: "2027-01-04T09:00:00.000Z",
+      requestId: "req-p1",
+      principal: "admin-1",
+      version: 2,
+      digest: "c".repeat(64),
+    };
+    await appendEvents(store, [
+      { ...event("a"), decision: "deny", reason: "rule", rule: "no-deleting", policyVersion: 2 },
+      policy,
+    ]);
+    expect(store.rows.map((row) => row.call)).toEqual([
+      {
+        seq: 1,
+        id: "a",
+        at: "2027-01-04T09:00:00.000Z",
+        principal: "agent-1",
+        upstream: "notes",
+        method: "tools/call",
+        tool: "notes.search",
+        decision: "deny",
+        reason: "rule",
+        rule: "no-deleting",
+        policyVersion: 2,
+        status: 200,
+        latencyMs: 3,
+      },
+      null,
+    ]);
+    expect(await store.call("a")).toMatchObject({ seq: 1 });
+    expect(await store.call("p1")).toBeNull();
   });
 });

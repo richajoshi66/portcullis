@@ -1,10 +1,12 @@
 // Lint and the architecture rules. Every rule named in AGENTS.md lives here, and each one has a
 // canary in scripts/architecture.test.ts that must keep failing.
 import js from "@eslint/js";
+import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
 const GATEWAY = "packages/gateway/src";
+const DASHBOARD = "packages/dashboard";
 
 /** The pure modules: decisions that must not depend on I/O, the clock or randomness. */
 export const PURE_FILES = [
@@ -156,7 +158,30 @@ export default tseslint.config(
     },
   },
   {
-    files: ["packages/*/test/**/*.ts", "scripts/**/*.ts"],
+    // The dashboard: a browser app with React's rules of hooks.
+    files: [`${DASHBOARD}/**/*.{ts,tsx}`],
+    plugins: { "react-hooks": reactHooks },
+    languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      ...reactHooks.configs.flat.recommended.rules,
+      "react-hooks/exhaustive-deps": "error",
+      // fetch-only-in-client: every request to the gateway goes through src/api/client.ts, which
+      // validates what comes back and turns auth failures into one error type.
+      "no-restricted-globals": [
+        "error",
+        {
+          name: "fetch",
+          message: "fetch-only-in-client: call the gateway through src/api/client.ts.",
+        },
+      ],
+    },
+  },
+  {
+    files: [`${DASHBOARD}/src/api/client.ts`, `${DASHBOARD}/test/**/*.{ts,tsx}`],
+    rules: { "no-restricted-globals": "off" },
+  },
+  {
+    files: ["packages/*/test/**/*.{ts,tsx}", "scripts/**/*.ts"],
     rules: {
       "@typescript-eslint/no-non-null-assertion": "off",
       "@typescript-eslint/no-unsafe-assignment": "off",
@@ -166,5 +191,8 @@ export default tseslint.config(
       "@typescript-eslint/no-unsafe-return": "off",
     },
   },
-  { files: ["**/*.js", "**/*.mjs", "**/vitest.config.ts"], ...tseslint.configs.disableTypeChecked },
+  {
+    files: ["**/*.js", "**/*.mjs", "**/vitest.config.ts", "**/vite.config.ts"],
+    ...tseslint.configs.disableTypeChecked,
+  },
 );

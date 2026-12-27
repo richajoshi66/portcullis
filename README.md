@@ -6,7 +6,7 @@ A policy gateway for agent tool calls over the Model Context Protocol (MCP), wit
 
 Agents reach tools through MCP servers. Point the agent at Portcullis instead, and every call is authenticated, checked, forwarded with the gateway's own credential, and written to an audit trail that shows whether anyone edited it.
 
-**Status: milestone 2 of 5, in progress.** The proxy, authentication, the audit chain, the policy engine, argument schema checks and rate limits are built; the dashboard's live feed is next. Session labels and the harness come after, so no attack has been measured yet.
+**Status: milestone 2 of 5, built.** The proxy, authentication, the audit chain, the policy engine, argument schema checks, rate limits and the dashboard's live feed are built. Session labels and the harness come next, so no attack has been measured yet.
 
 | Headline metric | Result | How it is measured |
 |---|---|---|
@@ -27,6 +27,7 @@ Every line below is enforced by a test or check that runs in CI.
 - **Argument checks against each tool's schema**, learned from the tool lists agents actually receive. Calls to tools never listed are refused ([ADR 6](docs/adr/0006-learn-tools-from-what-the-agent-sees.md)).
 - **Refusals the model can read.** A refused tool call comes back as a tool error naming the rule and what to do, tested with the official SDK client in both protocol eras.
 - **Rate limits** as token buckets in Durable Objects, consistent across every isolate; a property test shows no bucket admits more than its limit allows ([ADR 7](docs/adr/0007-rate-limits-in-durable-objects.md)).
+- **A live feed** in a React dashboard: each call with its decision, rule and policy version, newest first, filterable, pausable, and announced to screen readers. It polls a calls table written in the same batch as the audit chain ([ADR 8](docs/adr/0008-a-live-feed-by-polling-a-calls-projection.md)). Tested in jsdom with axe-core checks; not yet in a real browser.
 - **Architecture rules as lint**, each with a canary that must keep failing ([AGENTS.md](AGENTS.md)), and a Worker bundle kept under 1 MiB gzipped.
 
 What it does *not* defend against yet is listed in the [threat model](docs/THREAT_MODEL.md).
@@ -37,7 +38,7 @@ Requires Node 24 and pnpm 10.
 
 ```sh
 pnpm install
-pnpm test                 # the gateway in workerd (real D1, R2 and Queues, locally) and the CLI
+pnpm test                 # the gateway in workerd (real D1, R2 and Queues, locally), the CLI and the dashboard
 pnpm check:architecture   # the canaries
 pnpm check:bundle         # builds the Worker locally (no deploy) and checks its size
 ```
@@ -53,6 +54,8 @@ It exits 0 when the chain is intact, 1 when it is broken (naming the first bad r
 
 To run the Worker itself, copy `packages/gateway/.dev.vars.example` to `.dev.vars` next to it, point `UPSTREAMS` in `wrangler.jsonc` at an MCP server, and run `pnpm --filter @portcullis/gateway dev`. A fresh gateway denies every tool call until you store a policy: start from [`packages/gateway/policies/starter.yaml`](packages/gateway/policies/starter.yaml) and `PUT` it to `/api/policies` with an admin token ([POLICY.md](docs/POLICY.md#changing-the-policy)). Demo servers to attack arrive with the attack lab.
 
+With the Worker running, `pnpm --filter @portcullis/dashboard dev` serves the dashboard and forwards `/api` to it. Sign in with an admin token.
+
 ## How it works
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) walks a request through the gateway and explains the audit chain. Decisions that rejected a reasonable alternative are in [docs/adr/](docs/adr/).
@@ -62,7 +65,7 @@ To run the Worker itself, copy `packages/gateway/.dev.vars.example` to `.dev.var
 | Milestone | Deliverable | State |
 |---|---|---|
 | 1 | Transparent proxy, authentication, audit chain, verification command | built |
-| 2 | Policy engine (CEL), argument schema validation, rate limits, live feed | policy, schemas and rate limits built; live feed next |
+| 2 | Policy engine (CEL), argument schema validation, rate limits, live feed | built |
 | 3 | Session labels and the exfiltration rule, approvals with timeout, tool pinning | planned |
 | 4 | Red-team harness on a public agent-security benchmark, first results table | planned |
 | 5 | Policy dry run against recorded traffic, attack lab, docs, release | planned |

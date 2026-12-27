@@ -2,6 +2,7 @@
 import type { Authenticator } from "./auth/token.ts";
 import type { Config } from "./config.ts";
 import type { AnchorStore, AuditSink, AuditStore } from "./ports/audit.ts";
+import type { CallLog } from "./ports/calls.ts";
 import type { ToolCatalog } from "./ports/catalog.ts";
 import type { PolicyStore } from "./ports/policies.ts";
 import type { RateLimiter } from "./ports/rate-limit.ts";
@@ -15,6 +16,8 @@ export interface Deps {
   readonly audit: AuditSink;
   readonly store: AuditStore;
   readonly anchors: AnchorStore;
+  /** The calls table: the same store as `store` in production. */
+  readonly calls: CallLog;
   readonly policies: PolicyStore;
   readonly catalog: ToolCatalog;
   readonly rateLimit: RateLimiter;

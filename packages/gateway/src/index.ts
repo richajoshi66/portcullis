@@ -33,12 +33,14 @@ let built: { readonly env: Env; readonly deps: Deps; readonly app: Hono } | unde
 
 function depsFor(env: Env): Deps {
   const config = loadConfig(env);
+  const audit = new D1AuditStore(env.DB);
   return {
     config,
     authenticate: createAuthenticator(config.auth),
     fetcher: (request) => fetch(request),
     audit: queueSink(env.AUDIT_QUEUE),
-    store: new D1AuditStore(env.DB),
+    store: audit,
+    calls: audit,
     anchors: new R2AnchorStore(env.AUDIT_ANCHORS),
     policies: new D1PolicyStore(env.DB),
     catalog: new D1ToolCatalog(env.DB),

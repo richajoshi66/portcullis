@@ -266,3 +266,72 @@ describe("managing the policy", () => {
     expect(await (await get(deps, "/api/tools", bearer)).json()).toMatchObject({ tools: [{}] });
   });
 });
+
+describe("the calls feed", () => {
+  const seed = async (deps: TestDeps) => {
+    await appendEvents(deps.store, [
+      ...events(3),
+      { ...events(4)[3]!, decision: "deny" as const, tool: "notes.delete", rule: "no-deleting" },
+    ]);
+  };
+
+  it("serves the newest calls first, or the ones after a cursor oldest first", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    await seed(deps);
+    const bearer = await token(ADMIN);
+    const newest = await (
+      await get(deps, "/api/calls?limit=2", bearer)
+    ).json<{ calls: { seq: number }[] }>();
+    expect(newest.calls.map((call) => call.seq)).toEqual([4, 3]);
+    const after = await (
+      await get(deps, "/api/calls?after=2", bearer)
+    ).json<{ calls: { seq: number }[] }>();
+    expect(after.calls.map((call) => call.seq)).toEqual([3, 4]);
+  });
+
+  it("filters by decision, tool, principal and upstream", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    await seed(deps);
+    const bearer = await token(ADMIN);
+    const denied = await (
+      await get(
+        deps,
+        "/api/calls?decision=deny&tool=notes.delete&principal=agent-1&upstream=notes",
+        bearer,
+      )
+    ).json<{ calls: { seq: number; rule: string }[] }>();
+    expect(denied.calls).toMatchObject([{ seq: 4, rule: "no-deleting" }]);
+    expect(await (await get(deps, "/api/calls?tool=", bearer)).json()).toMatchObject({
+      calls: [{}, {}, {}, {}],
+    });
+  });
+
+  it.each(["/api/calls?after=x", "/api/calls?limit=0", "/api/calls?decision=maybe"])(
+    "refuses bad parameters: %s",
+    async (path) => {
+      const deps = testDeps(demoUpstream().fetch);
+      expect((await get(deps, path, await token(ADMIN))).status).toBe(400);
+    },
+  );
+
+  it("shows one call with its chain record, and 404 for an unknown id", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    await seed(deps);
+    const bearer = await token(ADMIN);
+    const detail = await (
+      await get(deps, "/api/calls/e1", bearer)
+    ).json<{
+      call: { seq: number };
+      record: { seq: number; hash: string };
+    }>();
+    expect(detail.call.seq).toBe(2);
+    expect(detail.record.seq).toBe(2);
+    expect(detail.record.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect((await get(deps, "/api/calls/nope", bearer)).status).toBe(404);
+  });
+
+  it("needs the admin role", async () => {
+    const deps = testDeps(demoUpstream().fetch);
+    expect((await get(deps, "/api/calls", await token())).status).toBe(403);
+  });
+});

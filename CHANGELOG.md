@@ -13,6 +13,9 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 - Audit records name the decision, the policy version and the deciding rule.
 - `CACHE_SECONDS`: how long an isolate trusts its copy of the policy and the catalog.
 - A starter policy, a policy reference, three decision records, and a bundle-size budget in CI.
+- A `calls` table written in the same batch as each chained call, and `GET /api/calls` (cursor, decision, tool, caller and server filters) and `GET /api/calls/{id}`.
+- The dashboard: a live feed of calls, polling by cursor, with filters, pause, and screen-reader announcements. Tested with axe-core.
+- Lint rules for the dashboard (React hooks, fetch only in the API client) with canaries; CI builds the dashboard.
 
 - Repository scaffold.
 - The gateway Worker: an MCP proxy at `/mcp/{upstream}` for the 2026-07-28 revision and the 2025 revisions, with routing headers checked against the body, a streamed body limit, and RFC 9728 protected resource metadata.

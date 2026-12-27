@@ -42,11 +42,12 @@ What Portcullis defends against as of milestone 2, how, and what it does not def
 | An agent floods a tool | `rate_limit` rules count per bucket in a Durable Object, consistent across isolates | `bucket.test.ts` (property test), `adapters.test.ts`, `integration/policy.test.ts` |
 | Policy changes nobody can account for | Each change is an audit record: who, which version, the SHA-256 of its text; each call names the version and rule | `control.test.ts` |
 | Billion-laughs YAML in a policy | YAML aliases are refused; policies are capped at 64 KiB | `policy.test.ts` |
+| Script injected through a tool or caller name shown in the dashboard | React escapes every value it renders; the page's Content Security Policy allows scripts and connections only from its own origin | `app.test.tsx` renders names as text; `index.html` |
 | A misconfigured deployment running open | Config refuses to load and every request gets 503; `APP_ENV` defaults to production | `config.test.ts`, `worker.test.ts` |
 
 ## Not defended yet
 
-These are known, deliberate gaps for milestone 1.
+These are known, deliberate gaps as of milestone 2.
 
 | Gap | Why it is open | Planned |
 |---|---|---|
@@ -62,6 +63,8 @@ These are known, deliberate gaps for milestone 1.
 | **Someone with both D1 and R2 access** can rewrite history consistently | Both stores share one account | Publish anchors outside the account |
 | **The argument digest is unkeyed**, so a reader of the audit log can confirm a guessed low-entropy argument | Simplicity | An HMAC with a gateway secret |
 | **2025-era server-to-client streams** (GET) and SSE responses are forwarded without inspection | Inspection of responses arrives with labels | Milestone 3 |
+| **The dashboard holds a full admin token** in `sessionStorage`, readable by any script on its origin | Tokens come from the identity provider; there is no dashboard login flow yet | The CSP limits what could run; a read-only role or an OAuth login later |
+| **The dashboard is tested in jsdom only**, not in a real browser | A browser download for end-to-end tests was deferred | Playwright against the built dashboard |
 | **One credential per upstream**, so the upstream cannot tell users apart | No token-exchange server on the free tier | RFC 8693 token exchange where available |
 
 ## Out of scope

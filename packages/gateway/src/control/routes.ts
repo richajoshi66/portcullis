@@ -8,7 +8,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 
 import { sha256Hex } from "../audit/chain.ts";
-import type { PolicyEvent } from "../audit/event.ts";
+import type { Decision, PolicyEvent } from "../audit/event.ts";
 import { verifyWindow } from "../audit/writer.ts";
 import { AuthError, type Principal } from "../auth/token.ts";
 import { problem, requestIdFor } from "../core/http.ts";
@@ -21,6 +21,9 @@ import { MAX_POLICY_BYTES } from "../policy/document.ts";
 const POLICY_MEDIA = /^(application\/(x-)?yaml|text\/(x-)?yaml|text\/plain)\s*(;|$)/i;
 
 const MAX_RECORDS_PAGE = 500;
+const DEFAULT_CALLS_PAGE = 100;
+const MAX_CALLS_PAGE = 500;
+const DECISIONS: ReadonlySet<string> = new Set(["allow", "deny", "rate_limited", "reject"]);
 const MAX_VERIFY_WINDOW = 1000;
 
 type Env = { Variables: { requestId: string; principal: Principal } };
@@ -145,6 +148,50 @@ export function controlRoutes(deps: Deps, gate: Gate): Hono<Env> {
       );
     },
   );
+
+  api.get("/calls", async (c) => {
+    const requestId = c.get("requestId");
+    const after = c.req.query("after");
+    const afterSeq = after === undefined ? null : nonNegativeInt(after, 0, Number.MAX_SAFE_INTEGER);
+    const limit = nonNegativeInt(c.req.query("limit"), DEFAULT_CALLS_PAGE, MAX_CALLS_PAGE);
+    const decision = c.req.query("decision") ?? null;
+    if (afterSeq === null && after !== undefined) {
+      return problem(400, "bad_request", "after must be a non-negative integer", requestId);
+    }
+    if (limit === null || limit === 0) {
+      return problem(400, "bad_request", "limit must be a positive integer", requestId);
+    }
+    if (decision !== null && !DECISIONS.has(decision)) {
+      return problem(
+        400,
+        "bad_request",
+        "decision must be allow, deny, rate_limited or reject",
+        requestId,
+      );
+    }
+    const text = (name: string): string | null => {
+      const value = c.req.query(name);
+      return value === undefined || value === "" ? null : value.slice(0, 200);
+    };
+    const calls = await deps.calls.calls({
+      after: afterSeq,
+      limit,
+      decision: decision as Decision | null,
+      tool: text("tool"),
+      principal: text("principal"),
+      upstream: text("upstream"),
+    });
+    return c.json({ calls });
+  });
+
+  api.get("/calls/:id", async (c) => {
+    const call = await deps.calls.call(c.req.param("id"));
+    if (call === null) {
+      return problem(404, "not_found", "no call with that id", c.get("requestId"));
+    }
+    const [record] = await deps.store.page(call.seq - 1, 1);
+    return c.json({ call, record: record?.seq === call.seq ? record : null });
+  });
 
   api.get("/tools", async (c) => {
     const upstream = c.req.query("upstream") ?? null;

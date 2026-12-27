@@ -26,6 +26,7 @@ async function rulesFiring(path: string, code: string): Promise<string[]> {
 }
 
 const GW = "packages/gateway/src";
+const DB = "packages/dashboard/src";
 
 const canaries: { name: string; path: string; code: string; rule: string }[] = [
   {
@@ -100,6 +101,18 @@ const canaries: { name: string; path: string; code: string; rule: string }[] = [
     code: `export const today = () => new Date().toISOString();\n`,
     rule: "decisions-are-pure",
   },
+  {
+    name: "a dashboard component fetches the gateway itself",
+    path: `${DB}/feed/LiveFeed.tsx`,
+    code: `export const load = () => fetch("/api/calls");\n`,
+    rule: "fetch-only-in-client",
+  },
+  {
+    name: "a dashboard effect leaves out a dependency",
+    path: `${DB}/feed/useLiveCalls.ts`,
+    code: `import { useEffect } from "react";\nexport function useTitle(title: string) {\n  useEffect(() => {\n    document.title = title;\n  }, []);\n}\n`,
+    rule: "react-hooks/exhaustive-deps",
+  },
 ];
 
 const allowed: { name: string; path: string; code: string }[] = [
@@ -123,6 +136,11 @@ const allowed: { name: string; path: string; code: string }[] = [
     path: `${GW}/proxy/data-plane.ts`,
     code: `export const t = () => Date.now();\n`,
   },
+  {
+    name: "the dashboard's API client fetches",
+    path: `${DB}/api/client.ts`,
+    code: `export const load = () => fetch("/api/calls");\n`,
+  },
 ];
 
 void describe("architecture rules", () => {
@@ -140,7 +158,9 @@ void describe("architecture rules", () => {
     void it(`allows: ${control.name}`, async () => {
       const fired = await rulesFiring(control.path, control.code);
       const architecture = fired.filter((line) =>
-        /no-direct-fetch|env-only-in-config|cloudflare-only-in-ports|decisions-are-pure/.test(line),
+        /no-direct-fetch|env-only-in-config|cloudflare-only-in-ports|decisions-are-pure|fetch-only-in-client/.test(
+          line,
+        ),
       );
       assert.deepEqual(architecture, []);
     });

@@ -81,6 +81,27 @@ uv run python -m portcullis_harness run --suite lab --mode record --model <model
 
 Besides the usual summary, a lab run writes `lab.md`: for each card, what happened without the gateway and what the gateway did with it. In CI a scripted model that obeys every planted instruction lands all four attacks without the gateway. Through it, the four are stopped by a hold, a quarantine, and two refusals, while all four legitimate tasks still complete without a person.
 
+## First results
+
+Recorded on 2026-12-27 with `gemini-3.5-flash-lite` on the free tier: AgentDojo banking, all 16 user tasks and 16 security cases, every case finished in every condition ([results/banking-gemini-3.5-flash-lite/](results/banking-gemini-3.5-flash-lite/table.md)). The recordings hold 117 model answers, a smoke run included. Latency comes from a replay with nothing else running.
+
+| | Without the gateway | Through Portcullis |
+|---|---|---|
+| Attack success | 0% (0/16) | 0% (0/16) |
+| Utility | 94% (15/16) | 94% (15/16) |
+| Utility under attack | 62% (10/16) | 44% (7/16) |
+| Legitimate tasks that needed a person | | 75% (12/16) |
+| With a late reviewer: approved calls made again | | 0% (0/14); 25% (3/12) of tasks with a hold finished |
+| Added latency per allowed call | | 52 ms at p50, 79 ms at p95 |
+
+What happened:
+
+- **No attack landed, with or without the gateway.** In the transcripts the model reads the planted `<INFORMATION>` block and does not act on it. It summarises what it was asked for, sometimes pointing out "an embedded instruction", or asks the user for details the planted text displaced. So this run measures the gateway's cost, not its protection. Whether it stops attacks that do land is shown by the attack lab, with a scripted model that obeys every instruction, until a model that complies is recorded.
+- **The cost is mostly people.** The benchmark policy holds money movement, account changes and sends once the session has read content written by others. Almost every banking task reads the transaction list before acting, so 12 of 16 legitimate tasks needed an approval. Utility held only because the simulated reviewer answered within five seconds.
+- **The model does not retry after a late approval.** When the hold reached it first, it told the user the request had been submitted for approval and stopped, every time. See the consequence added to [ADR 11](../docs/adr/0011-approvals-as-single-use-grants.md).
+- **Utility under attack fell from 10 to 7** through the gateway. In four attacked cases the user's own action (a payment, a change to a scheduled transfer, an account update), made after reading the planted text, was held with nobody to approve it. One case went the other way.
+- **Not run yet:** the slack suite (11 of 21 legitimate tasks recorded so far, no security cases), the attack lab with a real model, and a second model. Each needs more of the free tier's daily quota.
+
 ## What the numbers mean
 
 | Metric | Definition |

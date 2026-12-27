@@ -6,6 +6,8 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 
 ### Added
 
+- The first recorded results: AgentDojo banking with `gemini-3.5-flash-lite`, every case finished, with recordings, transcripts and an analysis; CI replays them.
+
 - `portcullis policy dry-run`: decides the audit trail's recorded calls again with a candidate policy, replaying sessions with its taints, and reports what changes. A call whose decision needs argument values is reported as undecidable. `--fail-on-change` exits 1 for use in CI. The gateway exports the pure module as `@portcullis/gateway/policy-dry-run`.
 - The attack lab (`--suite lab`): four attacks of our own, written as an AgentDojo suite: a poisoned web page, a tool rug pull through the tool's own description, a database row asking for `DROP TABLE`, and a credential posted out. Run behind the starter policy plus one rule; a lab run writes `lab.md`, a card-by-card table. CI runs it through the gateway with a scripted model that obeys every planted instruction.
 - The starter policy's `no-credentials-out` rule: a sending tool's call is refused if a top-level text argument looks like an API key.

@@ -27,7 +27,7 @@ The requests live in D1, not in the session's Durable Object. The dashboard list
 
 ## Consequences
 
-- The agent has to make the call again. Whether models do is measured by the harness (milestone 4), not assumed.
+- The agent has to make the call again. The harness measured it: `gemini-3.5-flash-lite` did so for none of 14 calls approved after the hold had reached it, on AgentDojo banking. It tells the user the request awaits approval and stops. So in practice the short wait is what makes approvals work: a person has to decide while the call is held. A client that resumes the conversation after an approval would close this gap; the gateway cannot.
 - A waiting call checks D1 once a second, so up to 20 reads per held call.
 - Each new variant of a call (another recipient, another wording) is a new request. That is the point, but it can make a noisy inbox.
 - The person sees the arguments and the labels, not the page that planted the instructions. The labels say why the call was held.

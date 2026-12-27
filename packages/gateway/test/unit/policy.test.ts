@@ -1,0 +1,322 @@
+import * as fc from "fast-check";
+import { describe, expect, it } from "vitest";
+
+import { compilePolicy, type CompiledPolicy } from "../../src/policy/compile.ts";
+import { readPolicy } from "../../src/policy/document.ts";
+import { evaluate, toCel, type CallFacts } from "../../src/policy/evaluate.ts";
+
+function compiled(text: string, version = 1): CompiledPolicy {
+  const result = compilePolicy(text, version);
+  if (!result.ok) {
+    throw new Error(JSON.stringify(result.issues));
+  }
+  return result.value;
+}
+
+function issuesOf(text: string) {
+  const result = compilePolicy(text, 1);
+  return result.ok ? [] : result.issues;
+}
+
+function facts(overrides: Partial<CallFacts> = {}): CallFacts {
+  return {
+    principal: { subject: "agent-1", roles: ["reader"] },
+    upstream: "notes",
+    method: "tools/call",
+    target: "notes.search",
+    tool: { name: "notes.search", labels: [] },
+    args: { query: "plans" },
+    ...overrides,
+  };
+}
+
+const SQL_POLICY = `
+default: deny
+rules:
+  - id: block-destructive-sql
+    when: tool.name == "db.query" && args.sql.matches("(?i)\\\\b(drop|truncate|alter)\\\\b")
+    then: deny
+    message: Destructive SQL needs a person.
+  - id: admins-anything
+    when: "'admin' in principal.roles"
+    then: allow
+  - id: readers-search
+    when: "'reader' in principal.roles && tool.name.startsWith('notes.')"
+    then: allow
+`;
+
+describe("reading a policy", () => {
+  it("accepts a well-formed document and fills the optional fields", () => {
+    const read = readPolicy(SQL_POLICY);
+    expect(read.ok).toBe(true);
+    if (read.ok) {
+      expect(read.value.default).toBe("deny");
+      expect(read.value.rules[0]).toMatchObject({
+        id: "block-destructive-sql",
+        then: "deny",
+        message: "Destructive SQL needs a person.",
+        limit: null,
+        key: null,
+        description: null,
+      });
+    }
+  });
+
+  it("converts rate-limit periods to milliseconds", () => {
+    const read = readPolicy(`
+default: allow
+rules:
+  - id: budget
+    when: "true"
+    then: rate_limit
+    limit: { requests: 30, per: 2m }
+    key: principal.subject + tool.name
+`);
+    expect(read.ok && read.value.rules[0]?.limit).toEqual({ requests: 30, periodMs: 120_000 });
+  });
+
+  it.each([
+    ["broken YAML", "default: [deny", "YAML"],
+    ["a missing default", "rules: []", "default"],
+    ["an unknown decision", "default: allow\nrules:\n  - { id: a, when: 'true', then: maybe }", ""],
+    ["an unknown field", "default: allow\nrules: []\nextra: 1", ""],
+    ["a bad rule id", "default: allow\nrules:\n  - { id: 'Bad Id', when: 'true', then: deny }", ""],
+    [
+      "a rate limit without a limit",
+      "default: allow\nrules:\n  - { id: a, when: 'true', then: rate_limit }",
+      "",
+    ],
+    [
+      "a limit on a deny rule",
+      "default: allow\nrules:\n  - { id: a, when: 'true', then: deny, limit: { requests: 1, per: 1s } }",
+      "rate_limit",
+    ],
+    [
+      "a period over a day",
+      "default: allow\nrules:\n  - { id: a, when: 'true', then: rate_limit, limit: { requests: 1, per: 25h } }",
+      "24h",
+    ],
+    [
+      "a duplicated rule id",
+      "default: allow\nrules:\n  - { id: a, when: 'true', then: deny }\n  - { id: a, when: 'true', then: allow }",
+      "duplicate",
+    ],
+    ["a duplicated key", "default: allow\ndefault: deny\nrules: []", "YAML"],
+    ["an alias", "default: allow\nx: &a 1\nrules: []\ny: *a", ""],
+  ])("refuses %s", (_name, text, mentions) => {
+    const read = readPolicy(text);
+    expect(read.ok).toBe(false);
+    if (!read.ok) {
+      expect(read.issues.length).toBeGreaterThan(0);
+      expect(read.issues.map((issue) => issue.message).join(" ")).toContain(mentions);
+    }
+  });
+
+  it("refuses an alias even when the schema would allow its target", () => {
+    const read = readPolicy("default: &d allow\nrules:\n  - { id: a, when: 'true', then: *d }");
+    expect(read.ok).toBe(false);
+  });
+
+  it("refuses a policy over 64 KiB before parsing it", () => {
+    const read = readPolicy(`default: allow\nrules: []\n# ${"x".repeat(70_000)}`);
+    expect(read.ok).toBe(false);
+    if (!read.ok) {
+      expect(read.issues[0]?.message).toContain("at most");
+    }
+  });
+});
+
+describe("compiling a policy", () => {
+  it("compiles every condition once and keeps the version", () => {
+    const policy = compiled(SQL_POLICY, 7);
+    expect(policy.version).toBe(7);
+    expect(policy.rules.map((rule) => rule.id)).toEqual([
+      "block-destructive-sql",
+      "admins-anything",
+      "readers-search",
+    ]);
+  });
+
+  it("refuses a variable the gateway does not bind, naming the rule's path", () => {
+    expect(
+      issuesOf(
+        "default: deny\nrules:\n  - { id: a, when: \"'admin' in principle.roles\", then: allow }",
+      ),
+    ).toEqual([{ path: "/rules/0/when", message: 'unknown variable "principle"' }]);
+  });
+
+  it("refuses an unknown function and a message literal", () => {
+    expect(
+      issuesOf("default: deny\nrules:\n  - { id: a, when: 'args.sql.shout()', then: deny }"),
+    ).toEqual([{ path: "/rules/0/when", message: 'unknown function "shout"' }]);
+    expect(
+      issuesOf(
+        "default: deny\nrules:\n  - { id: a, when: 'google.protobuf.Value{} == args', then: deny }",
+      )[0]?.message,
+    ).toContain("message literals");
+  });
+
+  it("refuses CEL that does not parse, and checks rate-limit keys too", () => {
+    expect(
+      issuesOf("default: deny\nrules:\n  - { id: a, when: '1 +', then: deny }")[0]?.message,
+    ).toMatch(/^CEL: /);
+    expect(
+      issuesOf(
+        "default: deny\nrules:\n  - { id: a, when: 'true', then: rate_limit, limit: { requests: 1, per: 1s }, key: 'who' }",
+      ),
+    ).toEqual([{ path: "/rules/0/key", message: 'unknown variable "who"' }]);
+  });
+
+  it("knows the variables bound inside macros, maps, lists and conditionals", () => {
+    const text = `
+default: deny
+rules:
+  - id: a
+    when: >
+      principal.roles.exists(r, r == "admin") ||
+      args.items.all(i, i.size() < 3) ||
+      {"k": method}["k"] == "x" ||
+      [target, upstream].exists_one(v, v == "notes") ||
+      (has(args.mode) ? args.mode : "none") == "safe" ||
+      args.text.lowerAscii().contains("x")
+    then: allow
+`;
+    expect(issuesOf(text)).toEqual([]);
+  });
+
+  it("passes the document's problems through", () => {
+    expect(issuesOf("rules: []").length).toBeGreaterThan(0);
+  });
+});
+
+describe("evaluating a policy", () => {
+  const policy = compiled(SQL_POLICY);
+
+  it("lets the first matching rule decide", () => {
+    expect(evaluate(policy, facts())).toEqual({ effect: "allow", rule: "readers-search" });
+    expect(
+      evaluate(
+        policy,
+        facts({
+          principal: { subject: "root", roles: ["admin"] },
+          target: "db.query",
+          tool: { name: "db.query", labels: [] },
+          args: { sql: "DROP TABLE notes" },
+        }),
+      ),
+    ).toEqual({
+      effect: "deny",
+      rule: "block-destructive-sql",
+      cause: "rule",
+      message: "Destructive SQL needs a person.",
+    });
+  });
+
+  it("falls back to the default when nothing matches", () => {
+    expect(evaluate(policy, facts({ principal: { subject: "x", roles: [] } }))).toEqual({
+      effect: "deny",
+      rule: null,
+      cause: "default",
+      message: null,
+    });
+    expect(evaluate(compiled("default: allow\nrules: []"), facts())).toEqual({
+      effect: "allow",
+      rule: null,
+    });
+  });
+
+  it("denies when a condition errors or is not a boolean, even for an allow rule", () => {
+    const erroring = compiled(
+      "default: allow\nrules:\n  - { id: needs-sql, when: 'args.sql == \"x\"', then: allow }",
+    );
+    expect(evaluate(erroring, facts())).toEqual({
+      effect: "deny",
+      rule: "needs-sql",
+      cause: "error",
+      message: null,
+    });
+    const notBool = compiled(
+      "default: allow\nrules:\n  - { id: a-string, when: 'target', then: deny }",
+    );
+    expect(evaluate(notBool, facts())).toMatchObject({ effect: "deny", cause: "error" });
+  });
+
+  it("lets && and || absorb errors the other side settles", () => {
+    expect(evaluate(policy, facts({ args: {} }))).toEqual({
+      effect: "allow",
+      rule: "readers-search",
+    });
+  });
+
+  it("names a rate-limit bucket by rule and key, defaulting to the caller", () => {
+    const limited = compiled(`
+default: deny
+rules:
+  - id: per-caller
+    when: tool.name == "notes.search"
+    then: rate_limit
+    limit: { requests: 2, per: 1m }
+  - id: per-tool
+    when: tool.name == "notes.delete"
+    then: rate_limit
+    limit: { requests: 1, per: 1h }
+    key: upstream + "/" + tool.name
+  - id: bad-key
+    when: tool.name == "notes.other"
+    then: rate_limit
+    limit: { requests: 1, per: 1s }
+    key: args.count
+`);
+    expect(evaluate(limited, facts())).toEqual({
+      effect: "rate_limit",
+      rule: "per-caller",
+      bucket: "per-caller\nagent-1",
+      limit: { requests: 2, periodMs: 60_000 },
+    });
+    expect(
+      evaluate(
+        limited,
+        facts({ target: "notes.delete", tool: { name: "notes.delete", labels: [] } }),
+      ),
+    ).toMatchObject({ bucket: "per-tool\nnotes/notes.delete" });
+    expect(
+      evaluate(
+        limited,
+        facts({
+          target: "notes.other",
+          tool: { name: "notes.other", labels: [] },
+          args: { count: 3 },
+        }),
+      ),
+    ).toMatchObject({ effect: "deny", rule: "bad-key", cause: "error" });
+  });
+
+  it("reads JSON arguments as CEL maps and numbers", () => {
+    const numeric = compiled(
+      "default: deny\nrules:\n  - { id: small, when: 'args.limit <= 10 && args.opts.deep[0] == true', then: allow }",
+    );
+    expect(evaluate(numeric, facts({ args: { limit: 5, opts: { deep: [true] } } }))).toEqual({
+      effect: "allow",
+      rule: "small",
+    });
+    expect(toCel({ a: [{ b: null }] })).toEqual(new Map([["a", [new Map([["b", null]])]]]));
+  });
+
+  it("never allows a call whose deciding rule could not read it (fail closed)", async () => {
+    const guarded = compiled(
+      "default: allow\nrules:\n  - { id: exact, when: 'args.a.b == 1', then: allow }",
+    );
+    await fc.assert(
+      fc.property(fc.dictionary(fc.string(), fc.jsonValue()), (args) => {
+        const verdict = evaluate(guarded, facts({ args }));
+        if (verdict.effect === "allow") {
+          const a = args["a"];
+          expect(typeof a === "object" && a !== null && !Array.isArray(a) && a["b"] === 1).toBe(
+            true,
+          );
+        }
+      }),
+      { numRuns: 300 },
+    );
+  });
+});

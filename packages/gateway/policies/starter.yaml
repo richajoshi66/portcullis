@@ -1,0 +1,35 @@
+# A starting point: deny by default, then open what each role needs.
+# Rules run top to bottom and the first match decides, so refusals come first.
+# Reference: docs/POLICY.md. This file is compiled by the gateway's tests.
+default: deny
+
+rules:
+  - id: block-destructive-sql
+    description: No schema changes or mass deletes through an agent.
+    when: >
+      tool.name.endsWith("query") && has(args.sql) &&
+      args.sql.matches("(?i)\\b(drop|truncate|alter)\\b")
+    then: deny
+    message: Destructive SQL is not allowed through the gateway.
+
+  - id: no-local-files
+    description: Resources outside the server's own schemes stay closed.
+    when: method == "resources/read" && target.startsWith("file:")
+    then: deny
+
+  - id: admins-anything
+    when: "'portcullis:admin' in principal.roles"
+    then: allow
+
+  - id: search-budget
+    description: Searches are cheap but not free.
+    when: "'agent' in principal.roles && tool.name.endsWith('.search')"
+    then: rate_limit
+    limit: { requests: 60, per: 1m }
+
+  - id: agents-read-only
+    description: Agents may use tools whose names say they only read.
+    when: >
+      'agent' in principal.roles &&
+      ["search", "get", "list", "read"].exists(verb, tool.name.endsWith("." + verb))
+    then: allow

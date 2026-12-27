@@ -1,6 +1,6 @@
 # Threat model
 
-What Portcullis defends against as of milestone 1, how, and what it does not defend against yet. Each defence names the test that shows it; a defence without one is listed as a gap.
+What Portcullis defends against as of milestone 2, how, and what it does not defend against yet. Each defence names the test that shows it; a defence without one is listed as a gap.
 
 ## Assets
 
@@ -33,6 +33,15 @@ What Portcullis defends against as of milestone 1, how, and what it does not def
 | Editing, reordering or deleting audit records | Hash chain; daily anchors in a separate store detect truncation | `chain.test.ts` (property test), `writer.test.ts`, CLI tests |
 | A forked chain from concurrent writers or redelivery | One queue consumer; unique `seq` and event id in the table | `writer.test.ts`, `worker.test.ts` |
 | Arguments leaking through logs or the audit trail | Only argument names and a digest are recorded; logs never take arguments | `proxy.test.ts` (asserts the value is absent) |
+| An agent calls a tool, reads a resource or gets a prompt the operator did not allow | A versioned CEL policy decides every named call; first match wins; no policy denies everything | `policy.test.ts`, `integration/policy.test.ts` |
+| A policy rule is skipped by leaving out the field it reads | Every evaluation error denies, whatever the rule would have decided; a property test checks no erroring rule allows | `policy.test.ts` |
+| A typo in a policy silently disables a rule | Unknown variables and functions are refused when the policy is saved, with the rule's path | `policy.test.ts`, `control.test.ts` |
+| A broken policy is stored and denies or allows by accident | Policies are compiled before storing; a stored policy that stops compiling denies every call | `control.test.ts`, `integration/policy.test.ts` |
+| Malformed arguments reach a tool (type confusion, missing fields, extra fields the tool trusts) | Arguments are checked against the input schema the server listed before forwarding | `inspect.test.ts`, `integration/policy.test.ts` |
+| Calls to tools the agent was never shown | Tools are learned from `tools/list` answers seen through the gateway; any other tool is refused | `integration/policy.test.ts` |
+| An agent floods a tool | `rate_limit` rules count per bucket in a Durable Object, consistent across isolates | `bucket.test.ts` (property test), `adapters.test.ts`, `integration/policy.test.ts` |
+| Policy changes nobody can account for | Each change is an audit record: who, which version, the SHA-256 of its text; each call names the version and rule | `control.test.ts` |
+| Billion-laughs YAML in a policy | YAML aliases are refused; policies are capped at 64 KiB | `policy.test.ts` |
 | A misconfigured deployment running open | Config refuses to load and every request gets 503; `APP_ENV` defaults to production | `config.test.ts`, `worker.test.ts` |
 
 ## Not defended yet
@@ -41,11 +50,14 @@ These are known, deliberate gaps for milestone 1.
 
 | Gap | Why it is open | Planned |
 |---|---|---|
-| **No policy.** Any authenticated agent may call any tool with any arguments | The policy engine is milestone 2 | CEL rules, schema validation, rate limits (milestone 2) |
+| **A policy change takes up to `CACHE_SECONDS` (15 s by default) to reach every isolate** | Reading the policy from D1 on every call costs latency | Lower the setting; the isolate that stored it applies it at once |
+| **The last `tools/list` wins.** A server that widens a tool's schema widens what the gateway accepts | Pinning needs quarantine and review | Tool pinning and diffs (milestone 3), using the hashes already recorded |
+| **Schema `pattern`s from the upstream run as JavaScript regular expressions** on caller arguments, so a hostile server can make validation slow | The Workers-compatible validator uses JavaScript `RegExp` | The Workers CPU limit ends the request; an RE2 validator would close it |
+| **A policy is only as good as its order.** A broad `allow` above a `deny` wins | First match is the chosen semantics | The starter policy; the dry run (milestone 5) |
 | **Prompt injection and exfiltration.** Text in a tool result can steer the agent into a harmful next call | Needs session state across calls | Session labels and the exfiltration rule (milestone 3) |
 | **Tool descriptions can change after approval** ("rug pull"), and their annotations are untrusted | Needs pinning | Tool pinning and diffs (milestone 3) |
 | **Audit is fail-open.** If the queue refuses an event, the call has already happened | Failing closed would let a queue outage stop all tools | The loss is logged as an error. Revisit with a counter and an alert |
-| **Unauthenticated requests are not audited** | There is no principal to record | Logged; a rate limit lands in milestone 2 |
+| **Unauthenticated requests are not audited or rate-limited** | There is no principal to record or count | Cloudflare's own protections; a per-address limit in front of authentication later |
 | **Records after the last anchor** can be dropped unnoticed until the next anchor | Anchors are daily | A shorter interval if it matters |
 | **Someone with both D1 and R2 access** can rewrite history consistently | Both stores share one account | Publish anchors outside the account |
 | **The argument digest is unkeyed**, so a reader of the audit log can confirm a guessed low-entropy argument | Simplicity | An HMAC with a gateway secret |

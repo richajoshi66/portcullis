@@ -2,14 +2,18 @@
 
 Rules for anyone changing this code, human or AI assistant. Every rule names the check that enforces it. A rule without a check is only a wish: add the check first, then the rule.
 
-The system as built is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), what it defends against and what it does not in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and the decisions that rejected a reasonable alternative in [docs/adr/](docs/adr/).
+The system as built is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), the policy language in [docs/POLICY.md](docs/POLICY.md), what it defends against and what it does not in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and the decisions that rejected a reasonable alternative in [docs/adr/](docs/adr/).
 
 ## Layout
 
 ```text
 packages/gateway/          # the Cloudflare Worker
 ├── src/
-│   ├── protocol/mcp.ts    # parse one MCP message and check it against its headers (pure)
+│   ├── protocol/          # mcp.ts: parse one MCP message and check it against its headers;
+│   │                      # sse.ts: event streams; tools.ts: tool lists (all pure)
+│   ├── policy/            # read, compile and evaluate policies; token-bucket arithmetic (pure)
+│   ├── inspect/schema.ts  # check tool arguments against their input schema (pure)
+│   ├── gate/              # deciding a named call: catalog, schema, policy in force, rate limit
 │   ├── audit/             # chain.ts: hashing and verification (pure); event.ts: the record;
 │   │                      # writer.ts: append a batch, write the daily anchor, verify a window
 │   ├── auth/token.ts      # bearer tokens: audience, issuer, expiry, algorithms
@@ -22,6 +26,7 @@ packages/gateway/          # the Cloudflare Worker
 │   ├── app.ts deps.ts     # routes, and everything injected into them
 │   └── index.ts           # entry point: fetch, the audit queue consumer, the daily anchor cron
 ├── migrations/            # D1 schema
+├── policies/starter.yaml  # a documented starting policy, compiled by the tests
 └── test/                  # unit/, and integration/ running in workerd with real D1, R2 and Queues
 packages/cli/              # `portcullis verify-audit`, offline or against a running gateway
 scripts/architecture.test.ts  # the canaries: one deliberately bad snippet per rule
@@ -35,11 +40,11 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 1 | Outbound HTTP from the gateway goes through the injected fetcher; only `index.ts` touches the runtime's `fetch` | ESLint `no-direct-fetch` (`no-restricted-globals`), with a canary |
 | 2 | Worker variables and bindings are read only in `config.ts` and `index.ts` | ESLint `env-only-in-config`, with a canary |
 | 3 | D1, R2, Queues, KV and Durable Object types, and `cloudflare:*` imports, appear only under `ports/cloudflare/` and in `index.ts` | ESLint `cloudflare-only-in-ports`, with canaries for a type and an import |
-| 4 | Code that decides (`protocol/`, `audit/chain.ts`, and later `policy/`) imports no framework, storage, network or wiring module, and reads no clock and no randomness | ESLint `decisions-are-pure`, with canaries for an import, `Date.now`, `new Date` and `Math.random` |
+| 4 | Code that decides (`protocol/`, `audit/chain.ts`, `policy/`, `inspect/`) imports no framework, storage, network or wiring module, and reads no clock and no randomness | ESLint `decisions-are-pure`, with canaries for imports of storage, the network and the policy store, `Date.now`, `new Date`, `Math.random` and `crypto.randomUUID` |
 | 5 | Every architecture rule has a canary that keeps failing, and an allowed control that keeps passing | `pnpm check:architecture` (`scripts/architecture.test.ts`) in CI |
 | 6 | The gateway never forwards the client's token: each upstream gets its own credential, and only allowlisted headers cross in either direction | `proxy.test.ts`: the upstream sees its credential, never the client's, and no unlisted header |
 | 7 | A modern (2026-07-28) request whose routing headers disagree with its body is refused before it reaches the upstream | `protocol.test.ts`, `proxy.test.ts` (-32020, upstream never called) |
-| 8 | Every authenticated request leaves one audit record, which stores argument names and a digest, never argument values | `proxy.test.ts`, `worker.test.ts` |
+| 8 | Every authenticated request leaves one audit record, which stores argument names and a digest, never argument values, and names the decision, the policy version and the rule | `proxy.test.ts`, `integration/policy.test.ts`, `worker.test.ts` |
 | 9 | Any change to a stored audit record, its order or its anchor is detected by verification | `chain.test.ts`, including a property test over every field; `writer.test.ts`; the CLI tests |
 | 10 | The audit chain has one writer: the queue consumer runs with `max_concurrency` 1, and the table refuses a repeated `seq` or event id | `wrangler.jsonc`; `migrations/0001_audit_chain.sql`; `worker.test.ts` redelivers overlapping batches and inserts a taken `seq` directly |
 | 11 | Configuration fails closed: one key source, no shared secret in production, https everywhere outside local | `config.test.ts`; the Worker answers 503 when misconfigured |
@@ -47,6 +52,13 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 13 | Coverage stays at or above 90% for statements, branches, functions and lines, in both packages | thresholds in each `vitest.config.ts` |
 | 14 | No secrets in the repository | gitleaks in pre-commit and CI; the one allowlist entry is scoped by path, rule and exact literal |
 | 15 | No dependency with a known high or critical advisory | `pnpm audit --audit-level high` in CI |
+| 16 | Policy decides every `tools/call`, `resources/read` and `prompts/get`; with no policy, or when a condition errors, the call is denied | `policy.test.ts`, including a property test that no erroring rule allows; `integration/policy.test.ts` |
+| 17 | A policy is stored only if it compiles; unknown variables and functions fail the save, and each change is audited | `policy.test.ts`, `control.test.ts` |
+| 18 | A tool call reaches the upstream only for a tool learned from a `tools/list` answer, with arguments that match its schema | `integration/policy.test.ts` |
+| 19 | A rate-limit bucket never admits more than its limit plus what the elapsed time refills, counted once across isolates | `bucket.test.ts` (property test), `adapters.test.ts` |
+| 20 | Refused tool calls are tool results with `isError: true` (with `resultType` in the 2026 era); other refusals are JSON-RPC errors | `integration/policy.test.ts`, with the official SDK client in both eras |
+| 21 | The starter policy compiles and decides as its comments say | `starter-policy.test.ts` |
+| 22 | The Worker bundle stays under 1 MiB gzipped | `pnpm check:bundle` in CI |
 
 ## Commands
 
@@ -56,6 +68,7 @@ pnpm lint && pnpm format:check
 pnpm typecheck
 pnpm check:architecture
 pnpm test                                   # both packages, with coverage
+pnpm check:bundle                           # builds the Worker locally (no deploy) and checks its size
 pnpm --filter @portcullis/gateway dev       # the Worker on :8787 (copy .dev.vars.example first)
 node packages/cli/src/main.ts verify-audit --file records.jsonl --anchors anchors.json
 ```

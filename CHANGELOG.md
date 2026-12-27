@@ -6,6 +6,14 @@ Notable changes to Portcullis. The format follows [Keep a Changelog](https://kee
 
 ### Added
 
+- Policies: YAML with CEL conditions, first match wins, every evaluation error denies, no policy denies everything. Compiled and checked for unknown variables and functions before being stored; versioned in D1; each change audited. `GET` and `PUT /api/policies`.
+- Argument checks against each tool's input schema, learned from the `tools/list` answers agents receive (JSON or event streams). Calls to tools never listed are refused. `GET /api/tools`.
+- Refused tool calls answered as tool results with `isError: true` (and `resultType` in the 2026-07-28 era); other refusals as JSON-RPC errors -32050 and -32051.
+- Rate limits as token buckets, one Durable Object per bucket.
+- Audit records name the decision, the policy version and the deciding rule.
+- `CACHE_SECONDS`: how long an isolate trusts its copy of the policy and the catalog.
+- A starter policy, a policy reference, three decision records, and a bundle-size budget in CI.
+
 - Repository scaffold.
 - The gateway Worker: an MCP proxy at `/mcp/{upstream}` for the 2026-07-28 revision and the 2025 revisions, with routing headers checked against the body, a streamed body limit, and RFC 9728 protected resource metadata.
 - Bearer-token authentication (JWKS or, outside production, a shared secret), audience-bound per RFC 8707, with each upstream's own credential replacing the client's token.

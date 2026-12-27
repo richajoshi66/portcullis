@@ -15,12 +15,15 @@ flowchart LR
     cron -. reads head .-> d1
     cp["/api/audit/*<br/>control plane"] -.-> d1
     cp -.-> r2
+    consumer --> calls[(D1 calls)]
+    cp -.-> calls
     dp -- "named calls" --> gate["gate: catalog, schema,<br/>policy, rate limit"]
     gate -.-> d1
     gate -.-> rl[("Durable Object<br/>per rate-limit bucket")]
   end
   dp -- "upstream's own credential,<br/>allowlisted headers" --> up[MCP server]
   cli["portcullis verify-audit"] -- "admin token" --> cp
+  dash["dashboard"] -- "admin token, every 2 s" --> cp
 ```
 
 One Worker serves three entry points: `fetch` (the data plane and the control plane), `queue` (the audit writer) and `scheduled` (the daily anchor). Everything the handlers need arrives through `Deps` (`src/deps.ts`): configuration, the authenticator, the outbound fetcher, the audit sink and stores, a clock and an id source. Tests swap any of them; `index.ts` is the only file that wires the real ones.
@@ -50,7 +53,7 @@ Every refusal is a JSON-RPC error with the request id echoed in `x-request-id`; 
 
 `audit/writer.ts` holds the three operations around it:
 
-- `appendEvents` drops events already stored or repeated in the batch (queues deliver at least once), links the rest to the head, and appends them in one D1 batch. If another writer took the next sequence number the insert fails and the queue redelivers.
+- `appendEvents` drops events already stored or repeated in the batch (queues deliver at least once), links the rest to the head, and appends them in one D1 batch, with a row in the `calls` projection for each call event. If another writer took the next sequence number the insert fails and the queue redelivers.
 - `writeAnchor` stores today's head in R2.
 - `verifyWindow` verifies up to 1,000 records from a starting point and hands back where the next window starts, so a chain of any length is verified in bounded requests.
 
@@ -66,9 +69,15 @@ The tool catalog lives in D1 (`tools`, one row per upstream and tool). Isolates 
 
 ## The control plane
 
-`/api/policies` (GET, PUT), `/api/tools`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
+`/api/policies` (GET, PUT), `/api/tools`, `/api/calls`, `/api/calls/{id}`, `/api/audit/records`, `/api/audit/anchors` and `/api/audit/verify` need a token with the admin role (`portcullis:admin` by default, read from the `roles` claim). Records page by sequence number.
 
 The CLI (`packages/cli`) runs `verify-audit` against that API or against exported files. Both call the same `verifyChain`, imported from the gateway package, so the offline check is the same code as the online one.
+
+## The calls feed and the dashboard
+
+The `calls` table holds one row per call event: who, which upstream, the method and tool, the decision, reason, rule and policy version, the status and the latency. It is written in the chain's own batch, so it never holds a call the chain lacks; the chain stays the record of truth ([ADR 8](adr/0008-a-live-feed-by-polling-a-calls-projection.md)). `GET /api/calls` returns the newest 100 calls, or with `after` every call past that `seq` in order (up to 500), filtered by decision, tool, caller or server. `GET /api/calls/{id}` returns one call with its chain record.
+
+`packages/dashboard` is a React app built with Vite. `src/api/client.ts` is the only code that calls `fetch` (lint rule, with a canary); it checks the shape of each answer and turns 401 and 403 into one error, which sends the user back to sign in. `src/feed/useLiveCalls.ts` polls every 2 seconds for calls after the newest `seq` it holds, skips while the tab is hidden, aborts a request that a change of filter or pause makes stale, and keeps the newest 500 rows. Changing the filters starts a new feed. The admin token is kept in `sessionStorage`, so it lasts for the tab and no longer. In development Vite forwards `/api` to the Worker; serving the built dashboard from the Worker is not done yet.
 
 ## Configuration
 
@@ -78,4 +87,4 @@ The CLI (`packages/cli`) runs `verify-audit` against that API or against exporte
 
 ## Ports
 
-`ports/` defines `AuditStore`, `AnchorStore`, `AuditSink`, `PolicyStore`, `ToolCatalog` and `RateLimiter`. The Cloudflare adapters (D1, R2, Queues, Durable Objects) are the only code that names platform types (rule 3 in [AGENTS.md](../AGENTS.md)); tests use in-memory stores with the same uniqueness guarantees, and the integration tests run the real adapters in workerd.
+`ports/` defines `AuditStore`, `AnchorStore`, `AuditSink`, `CallLog`, `PolicyStore`, `ToolCatalog` and `RateLimiter`. The Cloudflare adapters (D1, R2, Queues, Durable Objects) are the only code that names platform types (rule 3 in [AGENTS.md](../AGENTS.md)); tests use in-memory stores with the same uniqueness guarantees, and the integration tests run the real adapters in workerd.

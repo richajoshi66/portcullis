@@ -71,6 +71,14 @@ describe("the dashboard", () => {
     await noViolations(container);
   });
 
+  it("shows names from callers and servers as text, never as markup", async () => {
+    const hostile = `<img src=x onerror="document.title='owned'">`;
+    const { fetcher } = fakeGateway([[call(1, { tool: hostile, principal: hostile })]]);
+    const { container } = signedIn(fetcher);
+    expect(await screen.findAllByText(hostile)).toHaveLength(2);
+    expect(container.querySelector("img")).toBeNull();
+  });
+
   it("polls for calls after the newest one, adds them on top and announces them", async () => {
     const { fetcher, requests } = fakeGateway([[call(1)], [call(2)]]);
     signedIn(fetcher);

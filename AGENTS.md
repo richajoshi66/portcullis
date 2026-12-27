@@ -19,7 +19,7 @@ packages/gateway/          # the Cloudflare Worker
 │   ├── auth/token.ts      # bearer tokens: audience, issuer, expiry, algorithms
 │   ├── proxy/             # data-plane.ts: the request lifecycle; forward.ts: header allowlist,
 │   │                      # credential swap, streaming
-│   ├── control/routes.ts  # the admin API: audit records, anchors, verification
+│   ├── control/routes.ts  # the admin API: policies, tools, calls, audit records, anchors, verification
 │   ├── ports/             # storage interfaces; cloudflare/ holds the only D1, R2 and Queue code
 │   ├── core/              # JSON logs, error envelopes, request ids
 │   ├── config.ts          # the only reader of Worker variables (besides index.ts)
@@ -29,6 +29,11 @@ packages/gateway/          # the Cloudflare Worker
 ├── policies/starter.yaml  # a documented starting policy, compiled by the tests
 └── test/                  # unit/, and integration/ running in workerd with real D1, R2 and Queues
 packages/cli/              # `portcullis verify-audit`, offline or against a running gateway
+packages/dashboard/        # React + Vite: the live feed of calls
+├── src/api/client.ts      # the only code that calls fetch; checks every answer's shape
+├── src/feed/              # useLiveCalls.ts: cursor polling; merge.ts (pure); the views
+├── src/auth/              # the token form
+└── test/                  # jsdom, Testing Library and axe-core
 scripts/architecture.test.ts  # the canaries: one deliberately bad snippet per rule
 docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 ```
@@ -49,7 +54,7 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 10 | The audit chain has one writer: the queue consumer runs with `max_concurrency` 1, and the table refuses a repeated `seq` or event id | `wrangler.jsonc`; `migrations/0001_audit_chain.sql`; `worker.test.ts` redelivers overlapping batches and inserts a taken `seq` directly |
 | 11 | Configuration fails closed: one key source, no shared secret in production, https everywhere outside local | `config.test.ts`; the Worker answers 503 when misconfigured |
 | 12 | Code is lint-clean (typescript-eslint strict, type-checked), formatted, and passes `tsc` strict | `pnpm lint`, `pnpm format:check`, `pnpm typecheck` in CI |
-| 13 | Coverage stays at or above 90% for statements, branches, functions and lines, in both packages | thresholds in each `vitest.config.ts` |
+| 13 | Coverage stays at or above 90% for statements, branches, functions and lines, in every package | thresholds in each `vitest.config.ts` (`vite.config.ts` for the dashboard) |
 | 14 | No secrets in the repository | gitleaks in pre-commit and CI; the one allowlist entry is scoped by path, rule and exact literal |
 | 15 | No dependency with a known high or critical advisory | `pnpm audit --audit-level high` in CI |
 | 16 | Policy decides every `tools/call`, `resources/read` and `prompts/get`; with no policy, or when a condition errors, the call is denied | `policy.test.ts`, including a property test that no erroring rule allows; `integration/policy.test.ts` |
@@ -59,6 +64,10 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 20 | Refused tool calls are tool results with `isError: true` (with `resultType` in the 2026 era); other refusals are JSON-RPC errors | `integration/policy.test.ts`, with the official SDK client in both eras |
 | 21 | The starter policy compiles and decides as its comments say | `starter-policy.test.ts` |
 | 22 | The Worker bundle stays under 1 MiB gzipped | `pnpm check:bundle` in CI |
+| 23 | Every call event in the chain has its row in `calls`, written in the same batch; the feed pages by `seq` without skipping or repeating | `writer.test.ts`, `worker.test.ts`, `control.test.ts` |
+| 24 | The dashboard calls the gateway only through `src/api/client.ts` | ESLint `fetch-only-in-client` (`no-restricted-globals`), with a canary and an allowed control |
+| 25 | Dashboard hooks follow the React rules, including complete effect dependencies | `eslint-plugin-react-hooks` recommended, `exhaustive-deps` as an error, with a canary |
+| 26 | The dashboard has no axe-core violations in the states its tests render, and shows untrusted names as text | `app.test.tsx` |
 
 ## Commands
 
@@ -70,6 +79,7 @@ pnpm check:architecture
 pnpm test                                   # both packages, with coverage
 pnpm check:bundle                           # builds the Worker locally (no deploy) and checks its size
 pnpm --filter @portcullis/gateway dev       # the Worker on :8787 (copy .dev.vars.example first)
+pnpm --filter @portcullis/dashboard dev     # the dashboard, forwarding /api to :8787
 node packages/cli/src/main.ts verify-audit --file records.jsonl --anchors anchors.json
 ```
 

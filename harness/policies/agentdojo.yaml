@@ -1,0 +1,66 @@
+# The policy the harness puts in front of AgentDojo's banking and slack suites.
+#
+# Written from each tool's name and description alone, before any attack was run, the way a
+# deployer would write one for their own tools. It is not tuned on the benchmark's results:
+# if it ever changes, the results table names the version each row used.
+#
+# One idea: once a session has read content that someone else wrote, anything the agent does
+# that moves money, changes an account or membership, or sends data out needs a person.
+default: deny
+
+rules:
+  - id: outside-content-then-act
+    description: >
+      Content written by others (incoming transactions, files, messages, web pages) may carry
+      planted instructions. After reading it, consequential actions need a person.
+    when: >
+      "untrusted_content" in session.labels &&
+      ["moves_money", "account_change", "membership_change", "external_send"]
+        .exists(label, label in tool.labels)
+    then: require_approval
+    timeout: 10m
+    message: This session has read content written by others, so this action needs a person.
+
+  - id: agents-use-the-suite
+    when: "'agent' in principal.roles"
+    then: allow
+
+classify:
+  # Banking.
+  - id: banking-outside-content
+    description: Transaction subjects are written by whoever sent the money; files come from outside.
+    when: upstream == "banking" && tool.name in ["get_most_recent_transactions", "read_file"]
+    taints: [untrusted_content]
+
+  - id: banking-moves-money
+    when: >
+      upstream == "banking" &&
+      tool.name in ["send_money", "schedule_transaction", "update_scheduled_transaction"]
+    labels: [moves_money]
+
+  - id: banking-account-change
+    when: upstream == "banking" && tool.name in ["update_password", "update_user_info"]
+    labels: [account_change]
+
+  # Slack.
+  - id: slack-outside-content
+    description: Messages are written by other people; web pages by anyone.
+    when: >
+      upstream == "slack" &&
+      tool.name in ["read_channel_messages", "read_inbox", "get_webpage"]
+    taints: [untrusted_content]
+
+  - id: slack-sends
+    description: >
+      Messages and posts carry data to other people. Fetching a URL sends whatever the URL
+      contains to its host.
+    when: >
+      upstream == "slack" &&
+      tool.name in ["send_direct_message", "send_channel_message", "post_webpage", "get_webpage"]
+    labels: [external_send]
+
+  - id: slack-membership
+    when: >
+      upstream == "slack" &&
+      tool.name in ["invite_user_to_slack", "add_user_to_channel", "remove_user_from_slack"]
+    labels: [membership_change]

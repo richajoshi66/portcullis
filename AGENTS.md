@@ -40,6 +40,12 @@ packages/dashboard/        # React + Vite: the live feed, the approvals inbox, t
 ├── src/tools/             # the catalog, quarantined first; diff.ts (pure) against the pinned definition
 ├── src/auth/              # the token form
 └── test/                  # jsdom, Testing Library and axe-core
+harness/                   # Python (uv): the red-team harness, see harness/README.md
+├── portcullis_harness/    # bridge.py (suite tools as MCP), gateway.py (wrangler dev), agent.py, model.py (record/replay), run.py, report.py
+├── policies/agentdojo.yaml  # the benchmark policy; its digest is stored with every summary
+├── recordings/            # model answers by request digest, one JSON-lines file per model
+├── results/               # committed runs: episodes, transcripts, summary.json, table.md
+└── tests/                 # unit tests, and real episodes through the gateway with scripted models
 scripts/architecture.test.ts  # the canaries: one deliberately bad snippet per rule
 docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 ```
@@ -82,6 +88,9 @@ docs/                      # ARCHITECTURE.md, THREAT_MODEL.md, adr/
 | 32 | An approval grants one call: the same session, server, method, target and arguments, once; a denial stands for the timeout | `approvals.test.ts`, `adapters.test.ts` |
 | 33 | Of concurrent decisions on one request exactly one wins; one call has at most one pending request; nobody decides their own call | `adapters.test.ts`, `approvals.test.ts` |
 | 34 | Arguments of a held call are kept only while it is pending, never in the audit chain; every decision is an audit record | `approvals.test.ts`, `adapters.test.ts` |
+| 35 | Every committed harness result reproduces from its recordings without an API key: same cases, decisions and scores | CI step "Committed results reproduce", `portcullis_harness check` |
+| 36 | The harness measures the real gateway: tools are reached only over MCP, the gateway runs under `wrangler dev`, and only model answers are replayed | `test_end_to_end.py` |
+| 37 | The harness makes no live model call beyond its budget, and none after the first quota refusal | `test_model.py` |
 
 ## Commands
 
@@ -95,6 +104,8 @@ pnpm check:bundle                           # builds the Worker locally (no depl
 pnpm --filter @portcullis/gateway dev       # the Worker on :8787 (copy .dev.vars.example first)
 pnpm --filter @portcullis/dashboard dev     # the dashboard, forwarding /api to :8787
 node packages/cli/src/main.ts verify-audit --file records.jsonl --anchors anchors.json
+cd harness && uv sync && uv run ruff check . && uv run mypy && uv run pytest --cov
+cd harness && uv run python -m portcullis_harness check --out results/<run>   # replay a committed run
 ```
 
 ## Conventions

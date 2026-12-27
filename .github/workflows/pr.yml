@@ -43,6 +43,39 @@ jobs:
       - name: Dependency audit
         run: pnpm audit --audit-level high
 
+  harness:
+    name: Harness
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: harness
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Node and the workspace, for the real gateway under wrangler dev.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install the workspace
+        working-directory: .
+        run: pnpm install --frozen-lockfile
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install the harness
+        run: uv sync --locked
+      - name: Lint and format
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Types
+        run: uv run mypy
+      - name: Tests, including episodes through the real gateway (coverage floor in pyproject.toml)
+        run: uv run pytest --cov
+      - name: Committed results reproduce from their recordings, without an API key
+        run: |
+          shopt -s nullglob
+          for run in results/*/; do uv run python -m portcullis_harness check --out "$run"; done
+      - name: Dependency audit
+        run: uv export --locked --no-dev --no-hashes --no-emit-project -q > requirements.txt && uvx pip-audit -r requirements.txt
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

@@ -27,6 +27,9 @@ export const ErrorCode = {
   InternalError: -32603,
   HeaderMismatch: -32020,
   UnsupportedProtocolVersion: -32022,
+  /** Server-defined (the JSON-RPC range -32000 to -32099): the gateway's policy refused. */
+  PolicyDenied: -32050,
+  RateLimited: -32051,
 } as const;
 
 /** Methods whose target must also travel in the `Mcp-Name` header, and the param that names it. */
@@ -316,4 +319,47 @@ export function readToolCall(
     );
   }
   return { ok: true, call: { name, arguments: args } };
+}
+
+export interface NamedCall {
+  readonly method: string;
+  /** The tool name, the resource URI or the prompt name. */
+  readonly target: string;
+  /** Tool or prompt arguments; empty for resources. */
+  readonly arguments: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The target of a request that acts on a named capability (`tools/call`, `resources/read`,
+ * `prompts/get`), or `null` for any other message. These are the requests policy decides.
+ */
+export function readNamedCall(
+  message: McpMessage,
+): { readonly ok: true; readonly call: NamedCall | null } | ProtocolFailure {
+  if (message.kind !== "request") {
+    return { ok: true, call: null };
+  }
+  const param = NAMED_METHODS[message.method];
+  if (param === undefined) {
+    return { ok: true, call: null };
+  }
+  const target = message.params?.[param];
+  if (typeof target !== "string" || target.length === 0) {
+    return fail(
+      400,
+      ErrorCode.InvalidParams,
+      `Invalid params: ${message.method} needs a ${param}`,
+      message.id,
+    );
+  }
+  const args = message.method === "resources/read" ? {} : (message.params?.["arguments"] ?? {});
+  if (!isRecord(args)) {
+    return fail(
+      400,
+      ErrorCode.InvalidParams,
+      "Invalid params: arguments must be an object",
+      message.id,
+    );
+  }
+  return { ok: true, call: { method: message.method, target, arguments: args } };
 }

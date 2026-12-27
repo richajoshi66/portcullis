@@ -11,6 +11,7 @@ export const PURE_FILES = [
   `${GATEWAY}/protocol/**/*.ts`,
   `${GATEWAY}/audit/chain.ts`,
   `${GATEWAY}/policy/**/*.ts`,
+  `${GATEWAY}/inspect/**/*.ts`,
 ];
 
 const CLOUDFLARE_TYPES = [

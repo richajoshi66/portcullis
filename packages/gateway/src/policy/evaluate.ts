@@ -1,0 +1,106 @@
+/**
+ * Evaluating a compiled policy against one call. Rules run in order and the first whose
+ * condition is true decides; if none matches, the policy's default decides.
+ *
+ * Fail closed: a condition that errors (a missing field, a wrong type) or yields something
+ * other than a boolean denies the call, whatever the rule would have decided. CEL's `&&` and
+ * `||` absorb errors when the other side settles the answer, so
+ * `tool.name == "db.query" && args.sql.matches(...)` never errors for other tools.
+ */
+import { isCelError } from "@bufbuild/cel";
+
+import type { CompiledPolicy, Program } from "./compile.ts";
+import type { Limit } from "./document.ts";
+
+/** What a condition can see about a call. */
+export interface CallFacts {
+  readonly principal: { readonly subject: string; readonly roles: readonly string[] };
+  readonly upstream: string;
+  /** The JSON-RPC method, such as `tools/call`. */
+  readonly method: string;
+  /** What the method acts on: the tool name, the resource URI or the prompt name. */
+  readonly target: string;
+  /** The tool, for `tools/call`; an empty name otherwise. Labels arrive in milestone 3. */
+  readonly tool: { readonly name: string; readonly labels: readonly string[] };
+  /** The tool's or prompt's arguments; empty for other methods. */
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+export type Verdict =
+  | { readonly effect: "allow"; readonly rule: string | null }
+  | {
+      readonly effect: "deny";
+      readonly rule: string | null;
+      /** A rule decided, nothing matched and the default is deny, or a rule could not be evaluated. */
+      readonly cause: "rule" | "default" | "error";
+      readonly message: string | null;
+    }
+  | {
+      readonly effect: "rate_limit";
+      readonly rule: string;
+      /** Names the counter: the rule id and the rule's key for this call. */
+      readonly bucket: string;
+      readonly limit: Limit;
+    };
+
+/** JSON into the values CEL accepts: objects become maps, everything else stays. */
+export function toCel(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(toCel);
+  }
+  if (value !== null && typeof value === "object") {
+    return new Map(Object.entries(value).map(([key, inner]) => [key, toCel(inner)]));
+  }
+  return value;
+}
+
+export function bindings(facts: CallFacts): Readonly<Record<string, unknown>> {
+  return {
+    principal: toCel(facts.principal),
+    upstream: facts.upstream,
+    method: facts.method,
+    target: facts.target,
+    tool: toCel(facts.tool),
+    args: toCel(facts.args),
+  };
+}
+
+/** Stands for any evaluation error, so no error value can be mistaken for a decision. */
+const FAILED = Symbol("failed");
+
+function run(program: Program, context: Readonly<Record<string, unknown>>): unknown {
+  try {
+    const result = program(context);
+    return isCelError(result) ? FAILED : result;
+  } catch {
+    // The library reports errors as values; a throw would be a bug in it. Treat it the same.
+    return FAILED;
+  }
+}
+
+export function evaluate(policy: CompiledPolicy, facts: CallFacts): Verdict {
+  const context = bindings(facts);
+  for (const rule of policy.rules) {
+    const matched = run(rule.when, context);
+    if (matched === FAILED || typeof matched !== "boolean") {
+      return { effect: "deny", rule: rule.id, cause: "error", message: null };
+    }
+    if (!matched) {
+      continue;
+    }
+    if (rule.effect === "allow") {
+      return { effect: "allow", rule: rule.id };
+    }
+    if (rule.effect === "deny") {
+      return { effect: "deny", rule: rule.id, cause: "rule", message: rule.message };
+    }
+    const key = rule.key === null ? facts.principal.subject : run(rule.key, context);
+    if (typeof key !== "string" || rule.limit === null) {
+      return { effect: "deny", rule: rule.id, cause: "error", message: null };
+    }
+    return { effect: "rate_limit", rule: rule.id, bucket: `${rule.id}\n${key}`, limit: rule.limit };
+  }
+  return policy.default === "allow"
+    ? { effect: "allow", rule: null }
+    : { effect: "deny", rule: null, cause: "default", message: null };
+}

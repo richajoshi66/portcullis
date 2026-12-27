@@ -10,15 +10,16 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { verifyChain } from "../../src/audit/chain.ts";
-import type { AuditEvent } from "../../src/audit/event.ts";
+import type { AuditEvent, CallEvent } from "../../src/audit/event.ts";
 import worker from "../../src/index.ts";
 import { D1AuditStore } from "../../src/ports/cloudflare/d1-audit-store.ts";
 import { R2AnchorStore } from "../../src/ports/cloudflare/r2-anchor-store.ts";
 import { token } from "../support/tokens.ts";
 
-function event(id: string): AuditEvent {
+function event(id: string): CallEvent {
   return {
     v: 1,
+    type: "call",
     id,
     at: "2027-01-04T09:00:00.000Z",
     requestId: `req-${id}`,
@@ -32,6 +33,8 @@ function event(id: string): AuditEvent {
     argsDigest: null,
     decision: "allow",
     reason: null,
+    policyVersion: null,
+    rule: null,
     status: 200,
     latencyMs: 2,
   };

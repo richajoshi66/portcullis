@@ -3,49 +3,13 @@
  * eras, inside the Workers runtime. This is the transparency claim: what the agent sees through
  * the gateway is what it would see without it, and nothing of the caller's credential leaks.
  */
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
-import { createApp } from "../../src/app.ts";
 import { MODERN_REVISION } from "../../src/protocol/mcp.ts";
 import { testDeps, type TestDeps } from "../support/deps.ts";
+import { connect, gateway, type Era } from "../support/gateway.ts";
 import { token, TEST_PUBLIC_URL } from "../support/tokens.ts";
 import { demoUpstream } from "../support/upstream.ts";
-
-type Era = "modern" | "legacy";
-
-function gateway(deps: TestDeps) {
-  const app = createApp(deps);
-  const contexts: ExecutionContext[] = [];
-  const fetchThrough = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const ctx = createExecutionContext();
-    contexts.push(ctx);
-    return app.fetch(new Request(input, init), {}, ctx);
-  };
-  const settle = async () => {
-    await Promise.all(contexts.map((ctx) => waitOnExecutionContext(ctx)));
-  };
-  return { fetchThrough, settle };
-}
-
-async function connect(
-  era: Era,
-  fetchThrough: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
-  bearer: string,
-) {
-  const client = new Client(
-    { name: "test-agent", version: "1.0.0" },
-    era === "modern" ? { versionNegotiation: { mode: { pin: MODERN_REVISION } } } : {},
-  );
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL("/mcp/notes", TEST_PUBLIC_URL), {
-      fetch: fetchThrough,
-      requestInit: { headers: { authorization: `Bearer ${bearer}` } },
-    }),
-  );
-  return client;
-}
 
 describe.each<Era>(["modern", "legacy"])("the gateway with a %s-era client", (era) => {
   it("lists and calls tools exactly as the upstream answers them", async () => {
@@ -84,10 +48,11 @@ describe.each<Era>(["modern", "legacy"])("the gateway with a %s-era client", (er
     const { fetchThrough } = gateway(testDeps(upstream.fetch));
     const bearer = await token();
     const client = await connect(era, fetchThrough, bearer);
+    await client.listTools();
     await client.callTool({ name: "notes.search", arguments: { query: "q" } });
     await client.close();
 
-    expect(upstream.seen.length).toBeGreaterThan(0);
+    expect(upstream.seen.some((request) => request.body.includes('"tools/call"'))).toBe(true);
     for (const request of upstream.seen) {
       expect(request.headers["authorization"]).toBe("Bearer upstream-credential");
       expect(JSON.stringify(request.headers)).not.toContain(bearer);
@@ -228,7 +193,7 @@ describe("the data plane", () => {
 
   it("refuses a body whose stream runs past the limit even when it declares no length", async () => {
     const deps = testDeps(demoUpstream().fetch, { MAX_BODY_BYTES: "1024" });
-    const app = createApp(deps);
+    const { fetchThrough, settle } = gateway(deps);
     const chunk = new TextEncoder().encode("x".repeat(600));
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -237,16 +202,14 @@ describe("the data plane", () => {
         controller.close();
       },
     });
-    const request = new Request(`${TEST_PUBLIC_URL}/mcp/notes`, {
+    const response = await fetchThrough(`${TEST_PUBLIC_URL}/mcp/notes`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${await token()}` },
       body,
       // @ts-expect-error -- streaming request bodies need duplex in the Fetch standard
       duplex: "half",
     });
-    const ctx = createExecutionContext();
-    const response = await app.fetch(request, {}, ctx);
-    await waitOnExecutionContext(ctx);
+    await settle();
     expect(response.status).toBe(413);
   });
 

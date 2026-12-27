@@ -12,7 +12,8 @@
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r typecheck && tsc --noEmit -p scripts/tsconfig.json",
     "test": "pnpm -r test",
-    "check:architecture": "node --test \"scripts/*.test.ts\""
+    "check:architecture": "node --test \"scripts/*.test.ts\"",
+    "check:bundle": "pnpm --filter @portcullis/gateway bundle && node scripts/bundle-budget.ts packages/gateway/dist/index.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

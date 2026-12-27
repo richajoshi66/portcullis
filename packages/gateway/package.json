@@ -7,12 +7,17 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --coverage",
-    "cf-typegen": "wrangler types --include-runtime false"
+    "cf-typegen": "wrangler types --include-runtime false",
+    "bundle": "wrangler deploy --dry-run --outdir dist"
   },
   "dependencies": {
+    "@bufbuild/cel": "0.6.2",
+    "@bufbuild/protobuf": "^2.17.0",
+    "@cfworker/json-schema": "4.2.0",
     "canonicalize": "^5.1.0",
     "hono": "^5.0.6",
-    "jose": "^6.3.1"
+    "jose": "^6.3.1",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.2",

@@ -83,6 +83,18 @@ const canaries: { name: string; path: string; code: string; rule: string }[] = [
     rule: "decisions-are-pure",
   },
   {
+    name: "argument inspection reaches the network",
+    path: `${GW}/inspect/schema.ts`,
+    code: `import { forward } from "../proxy/forward.ts";\nexport const f = forward;\n`,
+    rule: "decisions-are-pure",
+  },
+  {
+    name: "a policy decision reads the policy store",
+    path: `${GW}/policy/compile.ts`,
+    code: `import type { PolicyStore } from "../ports/policies.ts";\nexport type S = PolicyStore;\n`,
+    rule: "decisions-are-pure",
+  },
+  {
     name: "the protocol parser builds a date",
     path: `${GW}/protocol/mcp.ts`,
     code: `export const today = () => new Date().toISOString();\n`,

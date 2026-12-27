@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import { verifyChain } from "../../src/audit/chain.ts";
-import type { AuditEvent } from "../../src/audit/event.ts";
+import type { CallEvent } from "../../src/audit/event.ts";
 import { appendEvents, verifyWindow, writeAnchor } from "../../src/audit/writer.ts";
 import { MemoryAnchorStore, MemoryAuditStore } from "../support/memory-stores.ts";
 
-function event(id: string): AuditEvent {
+function event(id: string): CallEvent {
   return {
     v: 1,
+    type: "call",
     id,
     at: "2027-01-04T09:00:00.000Z",
     requestId: `req-${id}`,
@@ -21,6 +22,8 @@ function event(id: string): AuditEvent {
     argsDigest: "a".repeat(64),
     decision: "allow",
     reason: null,
+    policyVersion: null,
+    rule: null,
     status: 200,
     latencyMs: 3,
   };

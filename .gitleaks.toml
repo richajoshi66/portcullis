@@ -1,0 +1,19 @@
+# Gitleaks reads this file from the repository root. It keeps every default rule.
+[extend]
+useDefault = true
+
+# The gateway's tests sign their own JWTs with one fixed, deliberately fake secret.
+# It names itself, and config refuses any JWT_SECRET in production. The
+# generic-api-key rule flags it by entropy. Every condition must hold: the rule is
+# generic-api-key, the file is one of the two that define it, AND the line carries
+# that exact literal. Any other value in these files is still caught.
+[[allowlists]]
+description = "the fixed, fake JWT signing secret used by the gateway's tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^packages/gateway/test/support/tokens\.ts$''',
+  '''^packages/gateway/vitest\.config\.ts$''',
+]
+regexTarget = "line"
+regexes = ['''"test-secret-that-is-at-least-32-bytes-long"''']
